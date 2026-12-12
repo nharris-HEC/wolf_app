@@ -19,7 +19,6 @@ const DEFAULT_SETTINGS = {
     blindLoss: 0, // blind wolf loses: each opponent gets
   },
   dollarsPerPoint: 1,
-  allowance: 100,         // % of course handicap
   playOffLow: true,       // strokes relative to the lowest handicap
   useNet: true,           // decide holes on net (true) or gross (false)
   carryover: true,        // tied holes carry points to the next hole
@@ -128,7 +127,7 @@ function handicaps(r) {
   const n = r.holeIdxs.length;
   const list = r.players.map((p) => {
     const ch = courseHandicap(p.index, r.course.tee, coursePar);
-    return { id: p.id, ch, ph: Math.round(ch * (num(r.settings.allowance, 100) / 100) * (n / 18)) };
+    return { id: p.id, ch, ph: Math.round(ch * (n / 18)) }; // full handicap (scaled for 9 holes)
   });
   const low = Math.min(...list.map((x) => x.ph));
   const out = {};
@@ -464,8 +463,6 @@ function settingsForm(s, scope) {
     ${field('$ Per Point', 'dollarsPerPoint', 0.25)}
     <div></div>
     <h4>Handicaps</h4>
-    ${field('Allowance %', 'allowance', 5)}
-    <div></div>
     ${toggle('Play Off The Low Handicap', 'playOffLow')}
     ${toggle('Decide Holes On Net Scores', 'useNet')}
     <h4>Rules</h4>
@@ -1868,7 +1865,7 @@ function renderRules() {
     <h3>The final holes</h3>
     <p>With four players, 16 holes rotate evenly. By default the wolf <b>keeps rotating</b> on 17 and 18. Your group can instead make the player in <b>last place</b> the wolf on those holes so they can catch up (Settings → Leftover Holes). You can always change the wolf on a hole in “Hole options”.</p>
     <h3>Handicaps</h3>
-    <p>The app works out each player's course handicap (index × slope ÷ 113 + rating − par), applies the allowance, and by default plays everyone off the low handicap. Strokes go on holes by stroke index; the dots show where.</p>
+    <p>The app works out each player's course handicap (index × slope ÷ 113 + rating − par) and by default plays everyone off the low handicap: the best player gets no strokes and everyone else gets the difference. Strokes go on holes by stroke index; the dots show where.</p>
     <h3>Paying up</h3>
     <p>At the end, each player settles the points difference with every other player at the $/point rate. The Standings tab shows the fewest payments needed to square up.</p>
   </section>`;

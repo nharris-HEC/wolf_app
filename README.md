@@ -8,7 +8,7 @@ A mobile-friendly web app for scoring **Wolf**. It's plain HTML/CSS/JS with no b
 - **Photos:** tap a player (Players screen) to add a photo from the camera or library. It's cropped to a small square on the phone and shared with the group; photos show on the hole screen, standings, Stats and player lists. Players without one show their initials.
 $1 the Stats screen ranks everyone by money won, with rounds, average net and wolf record. Tap a player for their record, handicap history and round-by-round scores (gross, net, points, $).
 - **Courses:** save courses with par, stroke index per hole, and rating/slope for each set of tees.
-- **Handicaps:** course handicap from index, slope and rating, with an allowance % and an option to play off the low handicap. Strokes go on holes by stroke index (9-hole rounds supported).
+- **Handicaps:** course handicap from index, slope and rating (full handicap), played off the low handicap by default. Strokes go on holes by stroke index (9-hole rounds supported).
 - **Wolf rotation:** set the order or randomize it. Tee order is shown each hole. On leftover holes (17 and 18 with four players) the last-place player is the wolf, and you can override the wolf on any hole.
 - **Wolf's call:** pick a partner, go Lone Wolf, or go Blind Wolf. Best net ball decides the hole automatically.
 - **Points and money:** point values and $/point are configurable, with optional carryovers on tied holes. The standings show each player's net $ and the fewest payments to settle up.
