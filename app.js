@@ -59,6 +59,16 @@ const fmtMoney = (v) => {
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const ic = (name, cls = '') => `<svg class="i ${cls}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
 const wolfIc = (cls = '') => `<img class="wolf-ic ${cls}" src="img/wolf.png" alt="">`;
+// Player photo (or initials) from the directory, by player id or object.
+function avatar(who, size = 32) {
+  const p = typeof who === 'string' ? state.roster.find((x) => x.id === who) : who;
+  const name = p ? p.name : '?';
+  const ini = name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase() || '?';
+  const st = `width:${size}px;height:${size}px;font-size:${Math.round(size * 0.4)}px`;
+  return p && p.photo
+    ? `<img class="av" src="${esc(p.photo)}" alt="" style="${st}">`
+    : `<span class="av av-ini" style="${st}" aria-hidden="true">${esc(ini)}</span>`;
+}
 const getPath = (o, p) => p.split('.').reduce((x, k) => (x == null ? x : x[k]), o);
 function setPath(o, p, v) {
   const ks = p.split('.');
@@ -420,7 +430,7 @@ function renderSetup() {
       <h3>Players <small>· in wolf order</small></h3>
       ${players || '<p class="hint">Add 3–5 players. Four is the classic game.</p>'}
       ${rosterChips.length ? `<div class="hint">Saved players:</div><div class="chips">
-        ${[...rosterChips].sort((a, b) => a.name.localeCompare(b.name)).map((p) => `<button class="chip" data-action="add-roster" data-id="${p.id}">+ ${esc(p.name)} <span class="muted">${fmtIdx(p.index)}</span></button>`).join('')}
+        ${[...rosterChips].sort((a, b) => a.name.localeCompare(b.name)).map((p) => `<button class="chip" data-action="add-roster" data-id="${p.id}">${avatar(p, 20)} ${esc(p.name)} <span class="muted">${fmtIdx(p.index)}</span></button>`).join('')}
       </div>` : ''}
       <div class="row">
         <button class="btn sm" data-action="add-player" ${d.players.length >= MAX_PLAYERS ? 'disabled' : ''}>${ic('plus')} New player</button>
@@ -565,8 +575,8 @@ function renderPlay() {
     const netTxt = g == null ? '' : S.useNet && st !== 0 ? ` · net ${h.net[id]}` : '';
     const ptsTxt = h.pts[id] ? `<span class="win-pill">+${h.pts[id]}</span>` : '';
     return `<div class="srow ${team}">
-      <div class="sname"><b>${name(id)}</b><span class="dots" title="handicap strokes">${dots}</span>${ptsTxt}
-        <div class="sub"><span class="role">${label || '&nbsp;'}</span>${netTxt}</div></div>
+      <div class="sname">${avatar(id, 26)}<div class="sname-t"><b>${name(id)}</b><span class="dots" title="handicap strokes">${dots}</span>${ptsTxt}
+        <div class="sub"><span class="role">${label || '&nbsp;'}</span>${netTxt}</div></div></div>
       <div class="stepper">
         <button class="btn" data-action="score" data-pid="${id}" data-d="-1" aria-label="Minus one">${ic('minus')}</button>
         <button class="sval ${g == null ? 'empty' : scoreClass(g, h.par)}" data-action="score" data-pid="${id}" data-d="0" aria-label="Set par">${g == null ? '–' : g}</button>
@@ -689,7 +699,7 @@ function boardHtml(r, C) {
     const hc = C.hc[id];
     return `<tr class="${i === 0 && C.totals[id] > 0 ? 'lead' : ''}">
       <td class="rank">${i + 1}</td>
-      <td class="l"><b>${name(id)}</b><div class="hint">CH ${fmtIdx(hc.ch)} · gets ${hc.strokes}</div></td>
+      <td class="l"><div class="who">${avatar(id, 28)}<div><b>${name(id)}</b><div class="hint">CH ${fmtIdx(hc.ch)} · gets ${hc.strokes}</div></div></div></td>
       <td><b>${C.totals[id]}</b></td>
       <td class="${m > 0.004 ? 'money-pos' : m < -0.004 ? 'money-neg' : ''}">${fmtMoney(m)}</td>
       <td>${C.thru[id] ? C.gross[id] : '–'}</td>
@@ -1107,12 +1117,13 @@ function mergeSharedPlayers(rows) {
     let p = state.roster.find((x) => x.id === row.id) || state.roster.find((x) => x.name.toLowerCase() === row.name.toLowerCase());
     const index = row.index === '' || row.index == null ? '' : num(row.index);
     if (!p) {
-      state.roster.push({ id: row.id || uniquePlayerId(row.name), name: row.name, index, shared: true });
+      state.roster.push({ id: row.id || uniquePlayerId(row.name), name: row.name, index, shared: true, sharedIndex: index, ...(row.photo ? { photo: row.photo } : {}) });
       return;
     }
     if (row.id && p.id !== row.id && !state.roster.some((x) => x.id === row.id)) p.id = row.id;
     p.shared = true;
     p.sharedIndex = index;
+    if (!photoPending(p.id)) { if (row.photo) p.photo = row.photo; else delete p.photo; }
     if (!p.dirty) { p.name = row.name; if (index !== '') p.index = index; }
   });
 }
@@ -1259,6 +1270,43 @@ function savePlayers(ps) {
   if (!unlocked() || !ps.length) return;
   enqueue({ method: 'PATCH', path: gpath('players'), body: rosterUpload(ps), done: { players: ps.map((p) => p.id), indexes: sentIndexes(ps) } });
 }
+/* ---------- player photos ----------
+   Shrunk on the phone to a 160px square JPEG (about 5–10 KB) and stored in the
+   group at players/<id>/photo, separate from the name/index so it's sent once. */
+function shrinkPhoto(file, size = 160) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const s = Math.min(img.naturalWidth, img.naturalHeight);
+      const cv = document.createElement('canvas');
+      cv.width = cv.height = size;
+      cv.getContext('2d').drawImage(img, (img.naturalWidth - s) / 2, (img.naturalHeight - s) / 2, s, s, 0, 0, size, size);
+      URL.revokeObjectURL(url);
+      resolve(cv.toDataURL('image/jpeg', 0.8));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('That file couldn’t be read as a picture.')); };
+    img.src = url;
+  });
+}
+
+async function setPhoto(id, file) {
+  const p = state.roster.find((x) => x.id === id);
+  const msg = document.getElementById('photo-msg');
+  if (!p || !file) return;
+  try { p.photo = await shrinkPhoto(file); }
+  catch (e) { if (msg) msg.textContent = e.message; return; }
+  save();
+  savePhoto(p);
+  render();
+}
+
+function savePhoto(p) {
+  if (!unlocked()) return;
+  enqueue({ key: 'photo:' + p.id, method: 'PUT', path: gpath(`players/${p.id}/photo`), body: p.photo || null, done: { photo: p.id } });
+}
+const photoPending = (id) => state.sync.pending.some((j) => j.key === 'photo:' + id);
+
 const playerPending = (id) => state.sync.pending.some((j) => j.done && j.done.players && j.done.players.includes(id));
 
 async function createGroup(form) {
@@ -1275,6 +1323,7 @@ async function createGroup(form) {
     // Start the directory with this phone's players.
     const players = state.roster.filter((p) => p.name.trim());
     if (players.length) await fb(`groups/${code}/players`, { method: 'PATCH', body: rosterUpload(players) });
+    for (const p of players.filter((x) => x.photo)) await fb(`groups/${code}/players/${p.id}/photo`, { method: 'PUT', body: p.photo });
     players.forEach((p) => { p.dirty = false; p.shared = true; p.sharedIndex = p.index; });
     joinedGroup(code, name || 'Wolf group', true);
   } catch (e) {
@@ -1603,19 +1652,18 @@ function renderRoster() {
     const sending = unlocked() && playerPending(p.id);
     return `
     <div class="list-item dir-row">
-      <div class="grow">
-        <input type="text" value="${esc(p.name)}" data-roster="${p.id}:name" aria-label="Name">
+      <a href="#player/${esc(p.id)}" class="who grow dir-name" style="color:inherit;text-decoration:none">${avatar(p, 40)}<div style="min-width:0">
+        <b>${esc(p.name)}</b>
         <div class="sub">${stats || (p.shared ? 'No group rounds yet' : unlocked() ? 'Saving to group…' : 'On this phone only')}${sending && p.shared ? ' · saving…' : ''}</div>
-      </div>
+      </div></a>
       <div class="idx-col"><input type="number" inputmode="decimal" step="0.1" placeholder="—" value="${esc(p.index)}" data-roster="${p.id}:index" aria-label="Handicap index for ${esc(p.name)}"></div>
-      <a class="btn icon ghost" href="#player/${esc(p.id)}" aria-label="${esc(p.name)} details">${ic('right')}</a>
     </div>`;
   }).join('');
   const pulled = state.shared.pulledAt ? `Updated ${new Date(state.shared.pulledAt).toLocaleString()}.` : '';
   return `${backBar('Players', 'home', unlocked() ? `<button class="btn sm" data-action="refresh-shared" aria-label="Refresh">${ic('refresh')} Refresh</button>` : '')}
     <div class="notice">${syncStatusLine()}</div>
     <section class="card">
-      <div class="row hint"><span class="spacer">Name</span><span style="width:126px">Index</span><span style="width:46px"></span></div>
+      <div class="row hint"><span class="spacer">Name · tap for photo and stats</span><span style="width:80px">Index</span></div>
       ${items || '<p class="hint">No players yet.</p>'}
     </section>
     <button class="btn block" data-action="add-roster-new">${ic('plus')} Add player</button>
@@ -1650,7 +1698,7 @@ function renderStats() {
       ${rows.length ? `<table class="stats">
         <thead><tr><th>Player</th><th>Rds</th><th>Avg net</th><th>Wolf</th><th>$</th></tr></thead>
         <tbody>${rows.map(({ p, s }) => `<tr data-action="go" data-to="player/${esc(p.id)}">
-          <td><b>${esc(p.name)}</b><div class="sub">Index ${fmtIdx(p.index)}</div></td><td>${s.rounds}</td><td>${s.avgNet}</td>
+          <td><div class="who">${avatar(p, 30)}<div><b>${esc(p.name)}</b><div class="sub">Index ${fmtIdx(p.index)}</div></div></div></td><td>${s.rounds}</td><td>${s.avgNet}</td>
           <td>${s.w}-${s.l}${s.t ? '-' + s.t : ''}</td><td class="${moneyCls(s.money)}"><b>${fmtMoney(s.money)}</b></td></tr>`).join('')}</tbody>
       </table><p class="hint">Averages use 18-hole rounds. Wolf is won-lost(-tied) on holes as wolf. Tap a player for details.</p>`
       : '<p class="hint">No rounds saved yet. Finished rounds appear here for everyone in the group.</p>'}
@@ -1669,6 +1717,16 @@ function renderPlayer() {
   const hist = (state.shared.hcp && state.shared.hcp[p.id]) || [];
   const sending = unlocked() && playerPending(p.id);
   return `${backBar(p.name, 'players')}
+    <section class="card center">
+      <label class="photo-pick" aria-label="Change photo">${avatar(p, 112)}
+        <input type="file" accept="image/*" data-photo="${esc(p.id)}" hidden>
+        <span class="photo-btn">${ic('edit')}</span></label>
+      <div class="row wrap" style="justify-content:center;margin-top:8px">
+        <label class="btn sm">${ic('plus')} ${p.photo ? 'Change photo' : 'Add photo'}<input type="file" accept="image/*" data-photo="${esc(p.id)}" hidden></label>
+        ${p.photo ? `<button class="btn sm ghost" data-action="remove-photo" data-id="${esc(p.id)}">Remove</button>` : ''}
+      </div>
+      <p id="photo-msg" class="hint"></p>
+    </section>
     <section class="card">
       <label class="f"><span>Name</span><input type="text" value="${esc(p.name)}" data-roster="${p.id}:name"></label>
       <label class="f"><span>Handicap index</span><input type="number" inputmode="decimal" step="0.1" placeholder="—" value="${esc(p.index)}" data-roster="${p.id}:index"></label>
@@ -1975,6 +2033,11 @@ const actions = {
   'save-course': saveCourse,
   'delete-course': (d) => deleteCourse(d.id || ui.courseEdit.id),
 
+  'remove-photo': (d) => {
+    const p = state.roster.find((x) => x.id === d.id);
+    if (!p || !confirm('Remove this photo' + (unlocked() ? ' for everyone in the group?' : '?'))) return;
+    delete p.photo; save(); savePhoto(p); render();
+  },
   'delete-roster': (d) => {
     if (!confirm('Remove this player from this phone?')) return;
     state.roster = state.roster.filter((p) => p.id !== d.id); save(); go('players');
@@ -2011,6 +2074,7 @@ document.addEventListener('click', (e) => {
 // so the on-screen keyboard doesn't lose focus.
 function onField(el, committed) {
   const ds = el.dataset;
+  if (ds.photo) { if (committed && el.files && el.files[0]) setPhoto(ds.photo, el.files[0]); return; }
   const val = el.type === 'checkbox' ? el.checked : el.value;
 
   if (ds.set) {
