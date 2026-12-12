@@ -50,11 +50,12 @@ No accounts or tokens. Group data is kept in a free Firebase Realtime Database.
 - **Organizer:** open **Group → Start a group**. The app makes a 6-letter code (e.g. `XA73EB`) and uploads that phone's player list as the group's directory. Tap **Invite** to text the code and a join link.
 - **Everyone else:** open the link, or go to **Group → Join a group** and type the code.
 - **Live rounds:** a round started by anyone in the group is shared automatically. Others see it under **Live rounds** on the home screen and tap **Join**. Any phone can enter calls and scores. Each score is saved to its own cell, so two people entering scores at once don't overwrite each other. Changes appear on the other phones within a second or two. Edits made without signal send when it returns.
+- **Courses:** saving a course (found by GPS/name or entered by hand) shares it with the whole group; courses saved before joining upload automatically. Delete from the Courses list or the course screen removes it for everyone.
 - **Finishing:** finishing on any phone saves the round to the group log, updates the players' handicaps and closes the round on the other phones.
 
 **Privacy:** anyone who has a group's code can read and change that group's data. Codes can't be listed or browsed, but there is no password beyond the code.
 
-Stored under `groups/<CODE>/`: `meta` (name), `players/<id>` (name, handicap index), `results/<roundId>` (final scores, points and $ per player, hole by hole), `live/<date>_<roundId>` (rounds in progress).
+Stored under `groups/<CODE>/`: `meta` (name), `players/<id>` (name, handicap index), `courses/<id>` (tees, ratings, par, stroke index, yardages), `results/<roundId>` (final scores, points and $ per player, hole by hole), `live/<date>_<roundId>` (rounds in progress).
 
 ### One-time database setup (app owner)
 1. Go to <https://console.firebase.google.com>, **Create a project** (any name; Analytics off). The free Spark plan is enough.

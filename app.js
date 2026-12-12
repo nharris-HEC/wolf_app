@@ -289,7 +289,12 @@ function render() {
     players: renderRoster, history: renderHistory, hist: renderHistoryDetail, rules: renderRules, sync: renderSync, join: renderSync,
   };
   app.innerHTML = (views[ui.view] || renderHome)();
-  if (ui.flash) { app.insertAdjacentHTML('afterbegin', `<div class="notice">${esc(ui.flash)}</div>`); ui.flash = null; }
+  // A flash message stays on its screen for a few seconds, even if it re-renders.
+  if (ui.flash) {
+    if (!ui.flashAt || ui.flashMsg !== ui.flash) { ui.flashAt = Date.now(); ui.flashView = ui.view; ui.flashMsg = ui.flash; }
+    if (ui.flashView === ui.view && Date.now() - ui.flashAt < 6000) app.insertAdjacentHTML('afterbegin', `<div class="notice">${esc(ui.flash)}</div>`);
+    else { ui.flash = null; ui.flashAt = 0; }
+  }
   renderTabs();
   if (ui.view === 'play') {
     const cur = app.querySelector('.strip .cur');
@@ -738,11 +743,13 @@ function renderCourses() {
     <div class="list-item">
       <div class="grow"><b>${esc(c.name)}</b><div class="sub">Par ${parTotal(c.holes)} · ${c.tees.map((t) => esc(t.name)).join(', ')}</div></div>
       <a class="btn sm" href="#course/${c.id}">${ic('edit')} Edit</a>
+      <button class="btn icon ghost" data-action="delete-course" data-id="${c.id}" aria-label="Delete ${esc(c.name)}">${ic('x')}</button>
     </div>`).join('');
   return `${backBar('Courses')}
     <button class="btn primary big block" data-action="find-course">${ic('locate')} Find a course near me</button>
     <section class="card">${items || '<p class="hint">No saved courses yet. Find one by GPS or name to pull in its scorecard, or enter one by hand.</p>'}</section>
-    <button class="btn block" data-action="new-course">${ic('edit')} Enter a scorecard by hand</button>`;
+    <button class="btn block" data-action="new-course">${ic('edit')} Enter a scorecard by hand</button>
+    <p class="hint">${unlocked() ? `Courses are shared with everyone in group <b>${esc(state.sync.group)}</b>.` : `Courses are saved on this phone. <a href="#sync">Join a group</a> to share them.`}</p>`;
 }
 
 /* ---------------- course finder (OpenGolfAPI) ---------------- */
@@ -996,6 +1003,7 @@ function saveCourse() {
   if (c.source) clean.source = c.source;
   const i = state.courses.findIndex((x) => x.id === c.id);
   if (i >= 0) state.courses[i] = clean; else state.courses.push(clean);
+  shareCourse(clean); // send to the group (now, or when there's signal)
   save();
   ui.courseEdit = null;
   if (ui.returnTo === 'setup') {
@@ -1039,6 +1047,52 @@ function softRender(views) {
   if (a && app.contains(a) && /INPUT|SELECT|TEXTAREA/.test(a.tagName)) return;
   render();
 }
+
+/* ---------- shared courses ---------- */
+// Firebase keys can't contain . $ # [ ] / (e.g. odd tee colours in yardages); drop those.
+function fbSafe(v) {
+  if (Array.isArray(v)) return v.map(fbSafe);
+  if (v && typeof v === 'object') {
+    return Object.fromEntries(Object.entries(v).filter(([k, x]) => !/[.$#[\]/]/.test(k) && x !== undefined).map(([k, x]) => [k, fbSafe(x)]));
+  }
+  return v;
+}
+const coursePending = (id) => state.sync.pending.some((j) => j.key === 'course:' + id);
+
+function shareCourse(c) {
+  if (!unlocked()) return;
+  const { shared, isNew, warnings, ...body } = c;
+  enqueue({ key: 'course:' + c.id, method: 'PUT', path: gpath(`courses/${c.id}`), body: { ...fbSafe(body), updatedAt: TS }, done: { course: c.id } });
+}
+
+function deleteCourse(id) {
+  const c = state.courses.find((x) => x.id === id);
+  if (!c) return;
+  const everyone = unlocked() && c.shared;
+  if (!confirm(`Delete ${c.name}${everyone ? ' for everyone in the group' : ''}? Saved rounds keep their own copy.`)) return;
+  state.courses = state.courses.filter((x) => x.id !== id);
+  if (ui.draft && ui.draft.courseId === id) { ui.draft.courseId = state.courses[0] ? state.courses[0].id : ''; ui.draft.teeIdx = 0; }
+  save();
+  if (unlocked()) enqueue({ key: 'course:' + id, method: 'DELETE', path: gpath(`courses/${id}`) });
+  ui.courseEdit = null;
+  if (ui.view === 'courses') render(); else go('courses');
+}
+
+// Group courses replace this phone's copies. Courses only on this phone get uploaded.
+function mergeSharedCourses(remote) {
+  const ids = Object.keys(remote);
+  ids.forEach((id) => {
+    if (coursePending(id)) return; // this phone has a newer edit (or delete) on the way
+    const { updatedAt, ...c } = remote[id];
+    const course = { ...c, id, shared: true, tees: asList(c.tees), holes: asList(c.holes) };
+    const i = state.courses.findIndex((x) => x.id === id);
+    if (i >= 0) state.courses[i] = course; else state.courses.push(course);
+  });
+  // Deleted by someone else.
+  state.courses = state.courses.filter((x) => !x.shared || ids.includes(x.id) || coursePending(x.id));
+  state.courses.filter((x) => !x.shared && !coursePending(x.id)).forEach(shareCourse);
+}
+const asList = (x) => (Array.isArray(x) ? x.filter((v) => v != null) : x && typeof x === 'object' ? Object.values(x) : []);
 
 function mergeSharedPlayers(rows) {
   rows.forEach((row) => {
@@ -1089,10 +1143,11 @@ const asObj = (x) => (Array.isArray(x) ? Object.fromEntries(x.map((v, i) => [i, 
 async function pullShared() {
   if (!unlocked()) return;
   try {
-    const [meta, players, results] = await Promise.all([fb(gpath('meta')), fb(gpath('players')), fb(gpath('results'))]);
+    const [meta, players, results, courses] = await Promise.all([fb(gpath('meta')), fb(gpath('players')), fb(gpath('results')), fb(gpath('courses'))]);
     if (!meta) { ui.groupGone = true; softRender(['sync', 'home', 'players']); return; }
     state.sync.name = meta.name || '';
     mergeSharedPlayers(Object.entries(asObj(players)).map(([id, p]) => ({ id, ...p })));
+    mergeSharedCourses(asObj(courses));
     state.shared.results = Object.values(asObj(results)).flatMap((r) => (r.players || []).map((p) => ({
       round_id: r.id, date: r.date, player_id: p.id, player: p.name, money: p.money,
     })));
@@ -1142,6 +1197,7 @@ function jobDone(job) {
   if (job.op && liveMirror && liveMirror.key === job.live && liveMirror.doc) applyOp(liveMirror.doc.round || (liveMirror.doc.round = {}), job.op);
   if (!job.done) return;
   if (job.done.players) state.roster.forEach((p) => { if (job.done.players.includes(p.id)) { p.dirty = false; p.shared = true; } });
+  if (job.done.course) { const c = state.courses.find((x) => x.id === job.done.course); if (c) c.shared = true; }
   if (job.done.round) {
     const r = state.history.find((x) => x.id === job.done.round);
     if (r) r.syncedAt = new Date().toISOString();
@@ -1198,6 +1254,7 @@ function joinedGroup(code, name, created) {
   state.sync.name = name;
   state.sync.lastError = '';
   state.shared = { results: [], pulledAt: null };
+  state.courses.forEach((c) => { delete c.shared; }); // they get uploaded to the new group
   ui.groupGone = false;
   ui.justCreated = created;
   save();
@@ -1733,6 +1790,7 @@ const actions = {
     if (state.round && state.round.live) stopLive(state.round);
     state.sync.group = ''; state.sync.name = ''; state.sync.pending = []; state.sync.lastError = '';
     state.shared = { results: [], pulledAt: null }; ui.liveList = [];
+    state.courses.forEach((c) => { delete c.shared; });
     save(); go('sync');
   },
   'share-code': async () => {
@@ -1767,11 +1825,7 @@ const actions = {
   'add-tee': () => { ui.courseEdit.tees.push({ name: '', rating: 70.0, slope: 120 }); render(); },
   'remove-tee': (d) => { ui.courseEdit.tees.splice(+d.i, 1); render(); },
   'save-course': saveCourse,
-  'delete-course': () => {
-    if (!confirm('Delete this course? Saved rounds keep their own copy.')) return;
-    state.courses = state.courses.filter((c) => c.id !== ui.courseEdit.id);
-    ui.courseEdit = null; save(); go('courses');
-  },
+  'delete-course': (d) => deleteCourse(d.id || ui.courseEdit.id),
 
   'delete-roster': (d) => {
     if (!confirm('Remove this player from this phone?')) return;
