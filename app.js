@@ -28,7 +28,7 @@ const DEFAULT_SETTINGS = {
 };
 // Group sharing: a Firebase Realtime Database (free plan). Paste its URL here,
 // e.g. https://wolf-golf-default-rtdb.firebaseio.com (no trailing slash). See README.
-const FIREBASE_URL = '';
+const FIREBASE_URL = 'https://wolf-app-b9ec9-default-rtdb.firebaseio.com';
 
 // The regular group. Used to seed the directory if the shared list can't be loaded.
 const KNOWN_PLAYERS = [
