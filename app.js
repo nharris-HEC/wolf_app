@@ -1114,13 +1114,17 @@ function mergeSharedPlayers(rows) {
     let p = state.roster.find((x) => x.id === row.id) || state.roster.find((x) => x.name.toLowerCase() === row.name.toLowerCase());
     const index = row.index === '' || row.index == null ? '' : num(row.index);
     if (!p) {
-      state.roster.push({ id: row.id || uniquePlayerId(row.name), name: row.name, index, shared: true, sharedIndex: index, ...(row.photo ? { photo: row.photo } : {}) });
+      state.roster.push({ id: row.id || uniquePlayerId(row.name), name: row.name, index, shared: true, sharedIndex: index, ...(row.photo ? { photo: row.photo, photoSynced: true } : {}) });
       return;
     }
     if (row.id && p.id !== row.id && !state.roster.some((x) => x.id === row.id)) p.id = row.id;
     p.shared = true;
     p.sharedIndex = index;
-    if (!photoPending(p.id)) { if (row.photo) p.photo = row.photo; else delete p.photo; }
+    if (!photoPending(p.id)) {
+      if (row.photo) { p.photo = row.photo; p.photoSynced = true; }
+      else if (p.photo && !p.photoSynced) savePhoto(p); // added on this phone before it was in the group
+      else { delete p.photo; p.photoSynced = true; }
+    }
     if (!p.dirty) { p.name = row.name; if (index !== '') p.index = index; }
   });
 }
@@ -1168,6 +1172,8 @@ async function pullShared() {
     state.shared.hcp = Object.fromEntries(ps.map((p) => [p.id, Object.entries(asObj(p.history))
       .map(([k, h]) => ({ at: num(h.at) || num(k), index: h.index })).sort((a, b) => a.at - b.at)]));
     mergeSharedCourses(asObj(courses));
+    // Players added or edited on this phone before it joined the group.
+    savePlayers(state.roster.filter((p) => (!p.shared || p.dirty) && !playerPending(p.id)));
     // One row per player per saved round (the hole-by-hole detail stays in the database).
     state.shared.results = Object.values(asObj(results)).flatMap((r) => asList(r.players).map((p) => ({
       round_id: r.id, date: r.date, course: r.course, tee: r.tee, player_id: p.id, player: p.name, index: p.index,
@@ -1225,6 +1231,7 @@ function jobDone(job) {
     if (job.done.indexes && p.id in job.done.indexes) p.sharedIndex = job.done.indexes[p.id];
     if (!playerPending(p.id)) p.dirty = false;
   });
+  if (job.done.photo) { const p = state.roster.find((x) => x.id === job.done.photo); if (p) p.photoSynced = true; }
   if (job.done.course) { const c = state.courses.find((x) => x.id === job.done.course); if (c) c.shared = true; }
   if (job.done.round) {
     const r = state.history.find((x) => x.id === job.done.round);
@@ -1291,7 +1298,7 @@ async function setPhoto(id, file) {
   const p = state.roster.find((x) => x.id === id);
   const msg = document.getElementById('photo-msg');
   if (!p || !file) return;
-  try { p.photo = await shrinkPhoto(file); }
+  try { p.photo = await shrinkPhoto(file); p.photoSynced = false; }
   catch (e) { if (msg) msg.textContent = e.message; return; }
   save();
   savePhoto(p);
@@ -1347,6 +1354,7 @@ function joinedGroup(code, name, created, opts = {}) {
   state.sync.lastError = '';
   state.shared = { results: [], pulledAt: null };
   state.courses.forEach((c) => { delete c.shared; }); // they get uploaded to the new group
+  state.roster.forEach((p) => { p.photoSynced = false; }); // photos too, if the group has none for them
   ui.groupGone = false;
   ui.justCreated = created;
   save();
