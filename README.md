@@ -17,7 +17,7 @@ Data is stored in the browser's localStorage **on the scorekeeper's phone**. It 
 ## Host it on GitHub Pages (free)
 1. Create a new **public** repo on GitHub, e.g. `wolf`.
 2. Upload these files to the root of the repo (drag and drop them on the GitHub web page works):
-   `index.html`, `app.js`, `styles.css`, `sw.js`, `manifest.webmanifest`, `icon.svg`, `.nojekyll`, and the `fonts/` folder
+   `index.html`, `app.js`, `styles.css`, `sw.js`, `manifest.webmanifest`, `group.json` (once created), `.nojekyll`, and the `img/` and `fonts/` folders
 3. In the repo, go to **Settings → Pages → Build and deployment**, set Source to **Deploy from a branch**, Branch to **main** and folder **/ (root)**, then click **Save**.
 4. After a minute the app is live at `https://<your-username>.github.io/wolf/`.
 
@@ -44,28 +44,32 @@ Open the URL on your phone. On iPhone, tap **Share → Add to Home Screen** in S
 
 At the end, every player settles the points difference with every other player at the $/point rate. All of these values can be changed per round under **Game settings**.
 
-## Shared data (player directory and round log)
-The group's players, handicap indexes and results live as CSV files in [`data/`](data/):
+## Shared data, group password and live rounds
+The app is public; the group's data is not. Players, handicaps, results and rounds in progress live in the **private** repo `nharris-HEC/wolf_data`:
 
 | File | One row per |
 |---|---|
-| `players.csv` | player: the shared directory and current handicap index |
-| `rounds.csv` | round: date, course, tees, players, $/point |
-| `results.csv` | player per round: gross, net, points, $ won or lost, wolf record |
-| `holes.csv` | player per hole: gross, strokes, net, role, wolf's call, points |
+| `data/players.csv` | player: the shared directory and current handicap index |
+| `data/rounds.csv` | round: date, course, tees, players, $/point |
+| `data/results.csv` | player per round: gross, net, points, $ won or lost, wolf record |
+| `data/holes.csv` | player per hole: gross, strokes, net, role, wolf's call, points |
+| `live/<date>_<id>.json` | round in progress, shared between phones |
 
-Every copy of the app reads `players.csv` and `results.csv` from GitHub, so everyone sees the same directory. Writing goes through the **Save Wolf data** GitHub Action (`.github/workflows/save-data.yml`). When the scorekeeper finishes a round or saves handicap changes, the app sends a `repository_dispatch` event and the Action updates the CSVs and commits them. Saving the same round again replaces its rows.
+**Group password.** `group.json` in this repo holds a GitHub token for `wolf_data`, encrypted with the group password (PBKDF2-SHA256, 600,000 iterations, AES-GCM). Each phone enters the password once (**Group** screen) and keeps the decrypted token on the phone only. Use a passphrase of three or four random words; capitals and extra spaces don't matter.
 
-**To let a phone save data:** in the app, open **Players → Set up shared data** (or the link on the home screen) and paste a fine-grained token:
-1. On GitHub: **Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**.
-2. Repository access: **Only select repositories → wolf_app**.
-3. Permissions: **Contents → Read and write**.
+**Organizer setup (once, and again when the token expires or the password changes):**
+1. GitHub → Settings → Developer settings → Fine-grained tokens → **Generate new token**. Repository access: *Only select repositories → wolf_data*. Permissions: **Contents → Read and write**.
+2. In the app: **Group → Organizer: set up or change the password**. Paste the token, choose the password, tap **Create group key**.
+3. Tap **Save on GitHub** and commit `group.json` to `main`. Other phones can unlock a minute later.
 
-The token is stored only on that phone, never in the site's code. Rounds finished without a connection queue up and send automatically later.
+To lock someone out, revoke the token on GitHub and repeat these steps with a new password.
 
-The repo is public, so these CSV files are too: names, handicaps and results are visible to anyone who looks.
+**Live rounds.** A round started on an unlocked phone is shared automatically. Other unlocked phones see it under **Live rounds** on the home screen and tap **Join**. Any phone can enter calls and scores; edits merge cell by cell, so two people entering different scores at once both land. Phones check for changes every 8 seconds while the app is open, and edits made without signal send when it returns. Finishing the round on any phone saves it to the log once and closes it on the others.
+
+**Saving.** Finished rounds and handicap changes go to the **Save Wolf data** GitHub Action in `wolf_data` (`repository_dispatch`), which updates the CSVs and commits them. Saving the same round again replaces its rows.
 
 ## Credits
+- Wolf illustration: supplied by the group; recolored for the app.
 - Course data © OpenStreetMap contributors (ODbL 1.0) via [OpenGolfAPI](https://opengolfapi.org/attribution). The app shows this attribution wherever imported data appears.
 - Fonts: Barlow Condensed and Inter, both under the SIL Open Font License (see `fonts/OFL.txt`).
 

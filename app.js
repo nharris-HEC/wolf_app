@@ -26,10 +26,11 @@ const DEFAULT_SETTINGS = {
   lastHolesRule: 'lowest',// leftover holes: 'lowest' = last-place player is wolf, 'rotate'
   wolfTees: 'first',      // wolf hits 'first' or 'last'
 };
-
+// Shared data lives in a private GitHub repo (see its .github/workflows/save-data.yml).
 // Shared data lives as CSV files in this GitHub repo (see .github/workflows/save-data.yml).
-const REPO = 'nharris-HEC/wolf_app';
-const SHARED_BASE = `https://raw.githubusercontent.com/${REPO}/main/data/`;
+// Public app code lives in APP_REPO; group data (CSV log, live rounds) in the private DATA_REPO.
+const APP_REPO = 'nharris-HEC/wolf_app';
+const DATA_REPO = 'nharris-HEC/wolf_data';
 
 // The regular group. Used to seed the directory if the shared list can't be loaded.
 const KNOWN_PLAYERS = [
@@ -59,7 +60,7 @@ const fmtMoney = (v) => {
 };
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const ic = (name, cls = '') => `<svg class="i ${cls}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
-const wolfIc = (cls = '') => `<svg class="wolf-ic ${cls}" aria-hidden="true"><use href="#wolf"/></svg>`;
+const wolfIc = (cls = '') => `<img class="wolf-ic ${cls}" src="img/wolf.png" alt="">`;
 const getPath = (o, p) => p.split('.').reduce((x, k) => (x == null ? x : x[k]), o);
 function setPath(o, p, v) {
   const ks = p.split('.');
@@ -76,7 +77,7 @@ function withDefaults(s) {
 function loadState() {
   const base = {
     courses: [], roster: [], round: null, history: [], lastSettings: null,
-    sync: { token: '', pending: [], lastError: '' },
+    sync: { token: '', repo: '', pending: [], lastError: '' },
     shared: { results: [], pulledAt: null },
   };
   try {
@@ -256,9 +257,11 @@ function settleUp(money) {
    Routing & rendering
    ========================================================================= */
 
+// Route right away (not on the later hashchange) so a render in between can't
+// bounce back to the old view.
 function go(h) {
   if (location.hash === '#' + h) route();
-  else location.hash = h;
+  else { location.hash = h; route(); }
 }
 function route() {
   const [view, arg] = (location.hash.slice(1) || 'home').split('/');
@@ -267,7 +270,10 @@ function route() {
   render();
   if (changed) window.scrollTo(0, 0);
 }
-window.addEventListener('hashchange', route);
+window.addEventListener('hashchange', () => {
+  const [view, arg] = (location.hash.slice(1) || 'home').split('/');
+  if (view !== ui.view || arg !== ui.arg) route();
+});
 
 const ROUND_VIEWS = ['play', 'card', 'board', 'menu'];
 
@@ -279,6 +285,7 @@ function render() {
     players: renderRoster, history: renderHistory, hist: renderHistoryDetail, rules: renderRules, sync: renderSync,
   };
   app.innerHTML = (views[ui.view] || renderHome)();
+  if (ui.flash) { app.insertAdjacentHTML('afterbegin', `<div class="notice">${esc(ui.flash)}</div>`); ui.flash = null; }
   renderTabs();
   if (ui.view === 'play') {
     const cur = app.querySelector('.strip .cur');
@@ -315,11 +322,12 @@ function renderHome() {
   }
   return `
     <header class="hero">
-      <svg class="emblem" aria-hidden="true"><use href="#wolf"/></svg>
+      <img class="emblem" src="img/wolf.png" alt="Wolf logo">
       <h1>WOLF</h1>
       <p>Golf betting game</p>
     </header>
     ${resume}
+    ${liveListCard()}
     <button class="btn ${r ? '' : 'primary'} big block" data-action="new-round">${ic('plus')} New round</button>
     <div class="grid2">
       <a class="btn tile" href="#courses">${ic('pin')}Courses</a>
@@ -489,6 +497,7 @@ function startRound() {
   state.lastSettings = clone(d.settings);
   ui.draft = null;
   save();
+  startLive(state.round); // share it live if this phone is unlocked
   go('play');
 }
 
@@ -584,6 +593,7 @@ function renderPlay() {
       </div>
       <button class="btn icon" data-action="step" data-d="1" ${isLast ? 'disabled' : ''} aria-label="Next hole">${ic('right')}</button>
     </div>
+    ${liveBadge(r)}
     <div class="strip">${strip}</div>
 
     <section class="card">
@@ -708,6 +718,7 @@ function renderMenu() {
       <h3>${esc(r.course.name)} <small>· ${esc(r.course.tee.name)} ${r.course.tee.rating}/${r.course.tee.slope}</small></h3>
       <p class="hint">Started ${new Date(r.date).toLocaleString()}</p>
       <p class="hint">Wolf order: ${r.order.map((id) => esc(pname(r, id))).join(' → ')}</p>
+      <p class="hint">${r.live ? `${ic('check')} Shared live: anyone unlocked can join from their home screen and enter scores.` : unlocked() ? 'Not shared live.' : `<a href="#sync">Unlock the group</a> to let other phones join live.`}</p>
     </section>
     <section class="card"><details><summary>Game settings</summary>
       <p class="hint">Changes re-score the whole round instantly.</p>${settingsForm(withDefaults(r.settings), 'round')}</details></section>
@@ -1059,10 +1070,65 @@ function mergeSharedPlayers(rows) {
   });
 }
 
+/* ---------- group password ----------
+   group.json (public) holds a GitHub token for the private data repo, encrypted
+   with the group password (PBKDF2 → AES-GCM). Unlocking decrypts it on this phone. */
+const b64enc = (bytes) => { let s = ''; new Uint8Array(bytes).forEach((b) => { s += String.fromCharCode(b); }); return btoa(s); };
+const b64dec = (s) => Uint8Array.from(atob(String(s).replace(/\s/g, '')), (c) => c.charCodeAt(0));
+const utf8b64 = (str) => b64enc(new TextEncoder().encode(str));
+const b64utf8 = (s) => new TextDecoder().decode(b64dec(s));
+// Not case-sensitive and forgiving about spaces, so it's easy to type on a phone.
+const normPass = (p) => String(p).trim().toLowerCase().replace(/\s+/g, ' ');
+
+async function passKey(password, salt, iterations) {
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(normPass(password)), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations, hash: 'SHA-256' }, base,
+    { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+async function sealGroup(secret, password) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const iter = 600000;
+  const key = await passKey(password, salt, iter);
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(JSON.stringify(secret)));
+  return { v: 1, kdf: 'PBKDF2-SHA256/AES-GCM', iter, salt: b64enc(salt), iv: b64enc(iv), ct: b64enc(ct) };
+}
+async function openGroup(cfg, password) {
+  const key = await passKey(password, b64dec(cfg.salt), cfg.iter);
+  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64dec(cfg.iv) }, key, b64dec(cfg.ct)); // throws if wrong
+  return JSON.parse(new TextDecoder().decode(pt));
+}
+async function loadGroupConfig() {
+  try {
+    const res = await fetch('group.json', { cache: 'no-cache' });
+    ui.group = res.ok ? await res.json() : null;
+  } catch { /* offline: unlocking needs a connection anyway */ }
+  ui.groupLoaded = true;
+  softRender(['sync']);
+}
+const unlocked = () => !!(state.sync.token && state.sync.repo);
+
+/* ---------- GitHub API ---------- */
+async function gh(path, { method = 'GET', body, etag, raw, token } = {}) {
+  const headers = {
+    Authorization: `Bearer ${token || state.sync.token}`,
+    Accept: raw ? 'application/vnd.github.raw' : 'application/vnd.github+json',
+  };
+  if (body) headers['Content-Type'] = 'application/json';
+  if (etag) headers['If-None-Match'] = etag;
+  try {
+    return await fetch(`https://api.github.com${path}`, { method, headers, cache: 'no-store', body: body ? JSON.stringify(body) : undefined });
+  } catch {
+    const e = new Error('offline'); e.offline = true; throw e;
+  }
+}
+const dataPath = (p) => `/repos/${state.sync.repo}/contents/${p}`;
+
 async function pullShared() {
+  if (!unlocked()) return;
   try {
     const get = async (name) => {
-      const res = await fetch(`${SHARED_BASE}${name}.csv?t=${Math.floor(Date.now() / 60000)}`);
+      const res = await gh(dataPath(`data/${name}.csv`), { raw: true });
       return res.ok ? parseCsv(await res.text()) : null;
     };
     const [players, results] = await Promise.all([get('players'), get('results')]);
@@ -1076,21 +1142,14 @@ async function pullShared() {
 async function ghDispatch(type, payload) {
   let res;
   try {
-    res = await fetch(`https://api.github.com/repos/${REPO}/dispatches`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${state.sync.token}`,
-        Accept: 'application/vnd.github+json',
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ event_type: type, client_payload: payload }),
-    });
+    res = await gh(`/repos/${state.sync.repo}/dispatches`, { method: 'POST', body: { event_type: type, client_payload: payload } });
   } catch { throw new Error('No connection. It will send when you’re back online.'); }
   if (res.status === 204) return;
-  if ([401, 403, 404].includes(res.status)) throw new Error('GitHub rejected the token. Check it on the Shared data screen.');
+  if ([401, 403, 404].includes(res.status)) throw new Error('GitHub refused the group key. It may have expired; ask the organizer for the new password.');
   throw new Error(`GitHub returned an error (${res.status}). It will retry.`);
 }
 
+/* ---------- upload queue (survives app restarts and dead zones) ---------- */
 function enqueue(job) {
   state.sync.pending = state.sync.pending.filter((j) => j.key !== job.key);
   state.sync.pending.push(job);
@@ -1100,15 +1159,16 @@ function enqueue(job) {
 
 let flushing = false;
 async function flushQueue() {
-  if (flushing || !state.sync.token || !state.sync.pending.length) return;
+  if (flushing || !unlocked() || !state.sync.pending.length) return;
   flushing = true;
   try {
     while (state.sync.pending.length) {
       const job = state.sync.pending[0];
       try {
-        await ghDispatch(job.type, job.payload);
+        if (job.type === 'live-status') await liveSetStatus(job.payload);
+        else await ghDispatch(job.type, job.payload);
       } catch (e) {
-        state.sync.lastError = e.message;
+        state.sync.lastError = e.offline ? 'No connection. It will send when you’re back online.' : e.message;
         save();
         break;
       }
@@ -1124,12 +1184,221 @@ async function flushQueue() {
 }
 
 function jobDone(job) {
+  if (job.type === 'live-status') return;
   const ids = job.type === 'save-round' ? job.payload.round.players.map((p) => p.id) : job.payload.players.map((p) => p.id);
   state.roster.forEach((p) => { if (ids.includes(p.id)) { p.dirty = false; p.shared = true; } });
   if (job.type === 'save-round') {
     const r = state.history.find((x) => x.id === job.payload.round.id);
     if (r) r.syncedAt = new Date().toISOString();
   }
+}
+
+/* ---------- live rounds ----------
+   A round in progress is shared as live/<date>_<id>.json in the data repo.
+   Each phone keeps a list of the edits it made (ops). To sync, it reads the
+   latest file, replays its own unsent ops on top, and writes it back using the
+   file's sha. If another phone wrote first, GitHub rejects the write and we
+   re-read and replay again, so simultaneous edits on different cells all land. */
+const LIVE_FIELDS = ['id', 'date', 'course', 'holeIdxs', 'players', 'order', 'settings', 'holes'];
+const livePath = (file) => dataPath(`live/${file}`);
+const liveDoc = (r, status) => ({
+  v: 1, id: r.id, status, updatedAt: new Date().toISOString(),
+  round: Object.fromEntries(LIVE_FIELDS.map((k) => [k, clone(r[k])])),
+});
+
+function applyOp(obj, op) {
+  let x = obj;
+  for (let i = 0; i < op.p.length - 1; i++) {
+    const k = op.p[i];
+    if (x[k] == null || typeof x[k] !== 'object') x[k] = {};
+    x = x[k];
+  }
+  const last = op.p[op.p.length - 1];
+  if (op.v === null) delete x[last]; else x[last] = clone(op.v);
+}
+
+let liveTimer = null;
+function liveOp(path, value) {
+  const r = state.round;
+  if (!r || !r.live) return;
+  r.live.pending.push({ p: path.map(String), v: value === undefined ? null : clone(value) });
+  save();
+  clearTimeout(liveTimer);
+  liveTimer = setTimeout(liveSync, 700);
+}
+
+function adoptRemote(r, remoteRound) {
+  LIVE_FIELDS.forEach((k) => { if (remoteRound[k] !== undefined) r[k] = clone(remoteRound[k]); });
+  r.live.pending.forEach((op) => applyOp(r, op));
+}
+
+async function readLive(file, etag) {
+  const res = await gh(livePath(file), { etag });
+  if (res.status === 304) return { unchanged: true };
+  if (res.status === 404) return { missing: true };
+  if (!res.ok) throw new Error(`GitHub returned ${res.status}`);
+  const j = await res.json();
+  return { doc: JSON.parse(b64utf8(j.content)), sha: j.sha, etag: res.headers.get('ETag') };
+}
+
+async function writeLive(file, doc, sha, message) {
+  const body = { message, content: utf8b64(JSON.stringify(doc, null, 1)) };
+  if (sha) body.sha = sha;
+  return gh(livePath(file), { method: 'PUT', body });
+}
+
+let liveBusy = false;
+async function liveSync() {
+  const r = state.round;
+  if (!r || !r.live || !unlocked() || liveBusy) return;
+  liveBusy = true;
+  const L = r.live;
+  try {
+    // 1. Pull. A conditional request is free when nothing changed.
+    const cur = await readLive(L.file, L.pending.length ? null : L.etag);
+    if (cur.missing && L.sha) { liveStopped(r); return; }
+    if (cur.doc) {
+      if (cur.doc.status !== 'live') { liveEnded(r, cur.doc); return; }
+      L.sha = cur.sha; L.etag = cur.etag;
+      adoptRemote(r, cur.doc.round);
+    }
+    // 2. Push our edits (or create the file the first time).
+    for (let attempt = 0; (L.pending.length || !L.sha) && attempt < 4; attempt++) {
+      const sent = L.pending.length;
+      const put = await writeLive(L.file, liveDoc(r, 'live'), L.sha, `Live: ${r.course.name}`);
+      if (put.ok) {
+        const j = await put.json();
+        L.sha = j.content.sha; L.etag = null;
+        L.pending.splice(0, sent);
+        break;
+      }
+      if (put.status !== 409 && put.status !== 422) throw new Error(`GitHub returned ${put.status}`);
+      const fresh = await readLive(L.file); // someone else saved first: re-read and replay
+      if (fresh.doc) {
+        if (fresh.doc.status !== 'live') { liveEnded(r, fresh.doc); return; }
+        L.sha = fresh.sha; L.etag = fresh.etag;
+        adoptRemote(r, fresh.doc.round);
+      }
+    }
+    L.error = ''; L.syncedAt = Date.now();
+  } catch (e) {
+    L.error = e.offline ? 'offline' : e.message;
+  } finally {
+    liveBusy = false;
+    if (state.round === r) save();
+    softRender(ROUND_VIEWS);
+  }
+}
+
+// Another phone finished or discarded the round.
+function liveEnded(r, doc) {
+  if (state.round !== r) return;
+  LIVE_FIELDS.forEach((k) => { if (doc.round && doc.round[k] !== undefined) r[k] = doc.round[k]; });
+  delete r.live;
+  state.round = null;
+  if (doc.status === 'finished') {
+    r.finishedAt = doc.updatedAt;
+    r.syncedAt = doc.updatedAt;
+    r.savedElsewhere = true;
+    state.history.unshift(r);
+    ui.flash = 'The round was finished on another phone.';
+    save();
+    go('hist/' + r.id);
+  } else {
+    ui.flash = 'The round was discarded on another phone.';
+    save();
+    go('home');
+  }
+}
+
+// The live file disappeared: keep playing on this phone, just stop sharing.
+function liveStopped(r) {
+  delete r.live;
+  ui.flash = 'Live sharing stopped for this round. Scores on this phone are kept.';
+  save();
+}
+
+// Mark a live round finished/discarded (queued, so it works from a dead zone).
+async function liveSetStatus({ file, status, ops }) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const cur = await readLive(file);
+    if (cur.missing || cur.doc.status !== 'live') return;
+    const doc = { ...cur.doc, status, updatedAt: new Date().toISOString() };
+    (ops || []).forEach((op) => applyOp(doc.round, op));
+    const put = await writeLive(file, doc, cur.sha, `Round ${status}`);
+    if (put.ok) return;
+    if (put.status !== 409 && put.status !== 422) throw new Error(`GitHub returned ${put.status}`);
+  }
+  throw new Error('Couldn’t update the live round. It will retry.');
+}
+
+function startLive(r) {
+  if (!unlocked()) return;
+  r.live = { file: `${localDate(r.date)}_${r.id}.json`, sha: null, etag: null, pending: [] };
+  save();
+  liveSync();
+}
+
+async function refreshLiveList(force) {
+  if (!unlocked()) { ui.liveList = []; return; }
+  if (!force && ui.liveAt && Date.now() - ui.liveAt < 20000) return;
+  ui.liveAt = Date.now();
+  try {
+    const res = await gh(dataPath('live'));
+    if (!res.ok) return;
+    const recent = [localDate(), localDate(Date.now() - 86400000)];
+    const files = (await res.json()).filter((f) => f.name.endsWith('.json') && recent.includes(f.name.slice(0, 10)));
+    const docs = await Promise.all(files.map(async (f) => {
+      const g = await gh(dataPath(`live/${f.name}`), { raw: true });
+      return g.ok ? { ...(await g.json()), file: f.name } : null;
+    }));
+    ui.liveList = docs.filter((d) => d && d.status === 'live' && Date.now() - Date.parse(d.updatedAt) < 12 * 3600000 &&
+      !(state.round && state.round.id === d.id));
+  } catch { /* offline */ }
+  softRender(['home']);
+}
+
+async function joinLive(file) {
+  if (state.round && !confirm('Leave the round on this phone and join this one instead?')) return;
+  let cur;
+  try { cur = await readLive(file); } catch { alert('No connection. Try again when you have signal.'); return; }
+  if (!cur.doc || cur.doc.status !== 'live') { alert('That round has ended.'); refreshLiveList(true); return; }
+  const r = { ...clone(cur.doc.round), current: 0, live: { file, sha: cur.sha, etag: cur.etag, pending: [], joined: true } };
+  const C = computeRound(r);
+  const open = C.holes.findIndex((h) => !h.complete);
+  r.current = open < 0 ? C.holes.length - 1 : open;
+  state.round = r;
+  ui.liveList = (ui.liveList || []).filter((d) => d.file !== file);
+  save();
+  go('play');
+}
+
+function liveListCard() {
+  if (!unlocked()) return '';
+  refreshLiveList(); // throttled; re-renders home when it has news
+  const list = ui.liveList || [];
+  if (!list.length) return '';
+  return `<section class="card">
+    <div class="row"><div class="eyebrow spacer">Live rounds</div>
+      <button class="btn sm ghost" data-action="refresh-live" aria-label="Refresh">${ic('refresh')}</button></div>
+    ${list.map((d) => {
+      const r = d.round;
+      const names = (r.order || []).map((id) => pname(r, id)).join(', ');
+      const done = Object.values(r.holes || {}).filter((h) => h && h.decision && r.order.every((id) => h.scores && h.scores[id] != null)).length;
+      return `<div class="list-item">
+        <div class="grow"><b>${esc(r.course.name)}</b><div class="sub">${esc(names)} · ${done}/${r.holeIdxs.length} holes</div></div>
+        <button class="btn primary sm" data-action="join-live" data-file="${esc(d.file)}">Join</button>
+      </div>`;
+    }).join('')}
+  </section>`;
+}
+
+function liveBadge(r) {
+  if (!r.live) return '';
+  const L = r.live;
+  const txt = L.error === 'offline' ? 'Offline · will sync' : L.error ? 'Sync problem · retrying'
+    : (L.pending.length || !L.sha) ? 'Syncing…' : 'Live · synced';
+  return `<div class="live-line ${L.error ? 'warn' : ''}"><span class="dot"></span>${txt}</div>`;
 }
 
 function buildRoundPayload(r) {
@@ -1173,10 +1442,10 @@ function playerStats(p) {
 }
 
 function syncStatusLine() {
-  if (!state.sync.token) return `<a href="#sync">Set up shared data</a> to save rounds and handicaps for the whole group.`;
+  if (!unlocked()) return `<a href="#sync">Unlock the group</a> to share players, results and live scoring.`;
   const n = state.sync.pending.length;
   if (n) return `${plural(n, 'upload')} waiting${state.sync.lastError ? ` · ${esc(state.sync.lastError)}` : ''} · <a href="#sync">Details</a>`;
-  return `Shared data connected · <a href="#sync">Details</a>`;
+  return `Group unlocked · <a href="#sync">Details</a>`;
 }
 
 /* ---------------- player directory ---------------- */
@@ -1202,70 +1471,123 @@ function renderRoster() {
       <div class="row hint"><span class="spacer">Name</span><span style="width:126px">Index</span></div>
       ${items || '<p class="hint">No players yet.</p>'}
     </section>
-    ${dirty ? (state.sync.token
+    ${dirty ? (unlocked()
       ? `<button class="btn primary big block" data-action="push-players">${ic('share')} Save ${plural(dirty, 'change')} to group</button>`
-      : `<a class="btn primary block" href="#sync">${ic('share')} Set up sharing to save ${plural(dirty, 'change')}</a>`) : ''}
+      : `<a class="btn primary block" href="#sync">${ic('share')} Unlock the group to save ${plural(dirty, 'change')}</a>`) : ''}
     <button class="btn block" data-action="add-roster-new">${ic('plus')} Add player</button>
     <p class="hint">Handicap indexes are pulled in when you set up a round. ${pulled}</p>`;
 }
 
 /* ---------------- shared data setup ---------------- */
+/* ---------------- group screen (unlock + organizer setup) ---------------- */
 function renderSync() {
+  if (!ui.groupLoaded) loadGroupConfig();
   const s = state.sync;
   const n = s.pending.length;
-  return `${backBar('Shared data')}
-    <section class="card">
-      <h3>${s.token ? `${ic('check')} Connected` : 'Not set up'}</h3>
-      <p>Finished rounds and handicap changes are saved to CSV files in
-        <a href="https://github.com/${REPO}/tree/main/data" target="_blank" rel="noopener">github.com/${REPO}/data</a>
-        by a GitHub Action. Everyone's app loads the player directory from there.</p>
-      <p class="hint">Only phones with a token can save. One scorekeeper's phone is enough.</p>
+  let main;
+  if (unlocked()) {
+    main = `<section class="card">
+      <h3>${ic('check')} Unlocked</h3>
+      <p>This phone can see the player directory, save finished rounds and join live rounds.</p>
       ${n ? `<div class="notice">${plural(n, 'upload')} waiting.${s.lastError ? ` ${esc(s.lastError)}` : ''}</div>
-        <button class="btn block" data-action="flush">${ic('share')} Send now</button>` : ''}
-    </section>
+        <button class="btn block" data-action="flush">${ic('share')} Send now</button>` : '<p class="hint">Everything is uploaded.</p>'}
+      <button class="btn danger" data-action="lock">Lock this phone</button>
+    </section>`;
+  } else if (!ui.groupLoaded) {
+    main = `<section class="card"><p class="hint"><span class="spinner"></span>&nbsp; Loading…</p></section>`;
+  } else if (ui.group) {
+    main = `<section class="card">
+      <h3>Unlock the group</h3>
+      <p>Enter the group password to share players, results and live scoring. You only need to do this once on each phone.</p>
+      <form data-form="unlock" autocomplete="off">
+        <label class="f"><span>Group password</span>
+          <input type="password" name="pw" autocapitalize="none" autocomplete="current-password" enterkeyhint="go"></label>
+        <button class="btn primary big block" type="submit">${ic('check')} Unlock</button>
+      </form>
+      <p id="unlock-msg" class="hint"></p>
+    </section>`;
+  } else {
+    main = `<section class="card"><h3>Not set up yet</h3>
+      <p>The group password hasn't been created. The organizer can set it up below.</p></section>`;
+  }
+  return `${backBar('Group')}
+    ${main}
     <section class="card">
-      <h3>GitHub token</h3>
-      <label class="f"><span>Fine-grained personal access token</span>
-        <input type="password" id="token-input" placeholder="github_pat_…" value="${esc(s.token)}" autocomplete="off"></label>
-      <div class="row wrap">
-        <button class="btn primary" data-action="save-token">${ic('check')} Save &amp; test</button>
-        ${s.token ? `<button class="btn danger" data-action="clear-token">Disconnect</button>` : ''}
-      </div>
-      <p id="token-msg" class="hint"></p>
-      <details style="margin-top:8px"><summary>How to make a token</summary>
+      <details ${(!ui.group && ui.groupLoaded) || ui.setupOut ? 'open' : ''}><summary>Organizer: set up or change the password</summary>
         <ol class="hint" style="padding-left:18px">
-          <li>On GitHub, open <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">Settings → Developer settings → Fine-grained tokens → Generate new token</a>.</li>
-          <li>Name it “Wolf app” and pick an expiration (up to a year).</li>
-          <li>Repository access: <b>Only select repositories</b> → <b>${REPO.split('/')[1]}</b>.</li>
-          <li>Permissions → Repository → <b>Contents: Read and write</b>.</li>
-          <li>Generate, copy it, paste it above and tap Save &amp; test.</li>
+          <li>On GitHub, create a <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">fine-grained token</a>:
+            repository access <b>Only select repositories → ${esc(DATA_REPO.split('/')[1])}</b>; permissions <b>Contents: Read and write</b>.</li>
+          <li>Paste it below and choose a password: three or four random words is ideal. It isn't case-sensitive.</li>
+          <li>Save the generated <code>group.json</code> to the app repo with the button that appears. Everyone then unlocks with the password.</li>
         </ol>
-        <p class="hint">The token is stored only on this phone. It can only change this one repo.</p>
+        <form data-form="setup" autocomplete="off">
+          <label class="f"><span>Token for ${esc(DATA_REPO)}</span><input type="password" name="token" placeholder="github_pat_…"></label>
+          <label class="f"><span>New group password</span><input type="password" name="pw1" autocapitalize="none" autocomplete="new-password"></label>
+          <label class="f"><span>Repeat password</span><input type="password" name="pw2" autocapitalize="none" autocomplete="new-password"></label>
+          <button class="btn primary block" type="submit">Create group key</button>
+        </form>
+        <div id="setup-out">${ui.setupOut || ''}</div>
       </details>
     </section>`;
 }
 
-async function saveToken() {
-  const input = document.getElementById('token-input');
-  const msg = document.getElementById('token-msg');
-  const token = input.value.trim();
-  if (!token) { msg.textContent = 'Paste a token first.'; return; }
-  msg.innerHTML = '<span class="spinner"></span>&nbsp; Checking with GitHub…';
-  try {
-    const res = await fetch(`https://api.github.com/repos/${REPO}`, {
-      headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' },
-    });
-    if (!res.ok) throw new Error(res.status === 401 ? 'That token isn’t valid.' : `GitHub said ${res.status}. Check the repository access.`);
-    const repo = await res.json();
-    if (repo.permissions && !repo.permissions.push) throw new Error('The token can read the repo but not write to it. Give it Contents: Read and write.');
-    state.sync.token = token;
-    state.sync.lastError = '';
-    save();
-    render();
-    flushQueue();
-  } catch (e) {
-    msg.textContent = e.message === 'Failed to fetch' ? 'No connection.' : e.message;
-  }
+async function checkDataToken(token) {
+  const res = await gh(`/repos/${DATA_REPO}`, { token });
+  if (res.status === 401) throw new Error('That token isn’t valid.');
+  if (!res.ok) throw new Error(`GitHub said ${res.status}. Make sure the token has access to ${DATA_REPO}.`);
+  const repo = await res.json();
+  if (repo.permissions && !repo.permissions.push) throw new Error('The token can read the data repo but not write to it. Give it Contents: Read and write.');
+}
+
+async function unlockGroup(form) {
+  const msg = document.getElementById('unlock-msg');
+  const pw = form.elements.pw.value;
+  if (!pw.trim()) return;
+  msg.innerHTML = '<span class="spinner"></span>&nbsp; Unlocking…';
+  let secret;
+  try { secret = await openGroup(ui.group, pw); }
+  catch { msg.textContent = 'Wrong password.'; return; }
+  try { await checkDataToken(secret.token); }
+  catch (e) { msg.textContent = e.offline ? 'No connection. Try again when you have signal.' : `${e.message} Ask the organizer to reset the group key.`; return; }
+  state.sync.token = secret.token;
+  state.sync.repo = secret.repo || DATA_REPO;
+  state.sync.lastError = '';
+  save();
+  ui.flash = 'Group unlocked.';
+  pullShared(); flushQueue(); refreshLiveList(true);
+  go('home');
+}
+
+async function setupGroup(form) {
+  const out = document.getElementById('setup-out');
+  const token = form.elements.token.value.trim();
+  const pw1 = form.elements.pw1.value, pw2 = form.elements.pw2.value;
+  const fail = (m) => { out.innerHTML = `<p class="err">${esc(m)}</p>`; };
+  if (!token) return fail('Paste the token first.');
+  if (normPass(pw1).length < 12) return fail('Use a longer password: at least 12 characters, ideally three or four random words.');
+  if (normPass(pw1) !== normPass(pw2)) return fail('The passwords don’t match.');
+  out.innerHTML = '<p class="hint"><span class="spinner"></span>&nbsp; Checking the token and encrypting…</p>';
+  try { await checkDataToken(token); }
+  catch (e) { return fail(e.offline ? 'No connection.' : e.message); }
+  const cfg = await sealGroup({ token, repo: DATA_REPO }, pw1);
+  const json = JSON.stringify(cfg, null, 2);
+  const saveUrl = ui.group
+    ? `https://github.com/${APP_REPO}/edit/main/group.json`
+    : `https://github.com/${APP_REPO}/new/main?filename=group.json&value=${encodeURIComponent(json)}`;
+  ui.setupOut = `
+    <div class="notice"><b>Group key created.</b> It's encrypted, so it's safe to publish.
+      ${ui.group ? 'Open the existing file on GitHub, replace its contents with this, and commit.' : 'Open GitHub, then press “Commit changes”.'}</div>
+    <textarea readonly class="code-box" id="group-json">${esc(json)}</textarea>
+    <div class="row wrap">
+      <button class="btn" data-action="copy-group">${ic('card')} Copy</button>
+      <a class="btn primary" href="${saveUrl}" target="_blank" rel="noopener">${ic('share')} Save on GitHub</a>
+    </div>
+    <p class="hint">This phone is now unlocked. Others can unlock about a minute after you commit.</p>`;
+  state.sync.token = token;
+  state.sync.repo = DATA_REPO;
+  save();
+  pullShared(); flushQueue();
+  render();
 }
 
 /* ---------------- history ---------------- */
@@ -1292,14 +1614,16 @@ function renderHistoryDetail() {
   if (!r) return `${backBar('Round', 'history')}<p class="hint">Round not found.</p>`;
   const C = computeRound(r);
   const pending = state.sync.pending.some((j) => j.key === 'round:' + r.id);
-  const status = r.syncedAt
+  const status = r.savedElsewhere
+    ? `${ic('check')} Finished and saved to the group log by another phone.`
+    : r.syncedAt
     ? `${ic('check')} Saved to the group log ${new Date(r.syncedAt).toLocaleString()}`
     : pending
-      ? (state.sync.token ? `Waiting to upload${state.sync.lastError ? `: ${esc(state.sync.lastError)}` : '…'}` : 'Will upload once <a href="#sync">shared data</a> is set up.')
+      ? (unlocked() ? `Waiting to upload${state.sync.lastError ? `: ${esc(state.sync.lastError)}` : '…'}` : 'Will upload once this phone is <a href="#sync">unlocked</a>.')
       : 'Not saved to the group log.';
   return `${backBar(new Date(r.date).toLocaleDateString(), 'history', `<button class="btn sm" data-action="share" data-id="${r.id}">${ic('share')} Share</button>`)}
     <div class="notice row wrap"><span class="spacer">${status}</span>
-      ${state.sync.token && !pending ? `<button class="btn sm" data-action="resend-round" data-id="${r.id}">${r.syncedAt ? 'Re-send' : 'Upload'}</button>` : ''}</div>
+      ${unlocked() && !pending ? `<button class="btn sm" data-action="resend-round" data-id="${r.id}">${r.syncedAt ? 'Re-send' : 'Upload'}</button>` : ''}</div>
     ${boardHtml(r, C)}
     <section class="card"><h3>Scorecard</h3>${cardTable(r, C, false)}</section>
     <button class="btn danger block" data-action="delete-history" data-id="${r.id}">Delete this round</button>`;
@@ -1404,6 +1728,7 @@ const actions = {
     const cur = hd.decision;
     const same = cur && cur.type === d.type && (d.type !== 'partner' || cur.partner === d.pid);
     hd.decision = same ? null : d.type === 'partner' ? { type: 'partner', partner: d.pid } : { type: d.type };
+    liveOp(['holes', hi, 'decision'], hd.decision);
     save(); render();
   },
   score: (d) => {
@@ -1417,12 +1742,15 @@ const actions = {
     if (g == null) v = par + delta;
     else v = delta === 0 ? g : g + delta;
     hd.scores[d.pid] = Math.max(1, Math.min(20, v));
+    liveOp(['holes', hi, 'scores', d.pid], hd.scores[d.pid]);
     save(); render();
   },
   'clear-hole': () => {
     if (!confirm('Clear the wolf call and all scores on this hole?')) return;
     const r = state.round;
-    delete r.holes[r.holeIdxs[r.current]];
+    const hi = r.holeIdxs[r.current];
+    delete r.holes[hi];
+    liveOp(['holes', hi], null);
     save(); render();
   },
   'finish-round': () => {
@@ -1431,15 +1759,32 @@ const actions = {
     const open = C.holes.filter((h) => !h.complete).length;
     if (open && !confirm(`${plural(open, 'hole')} not finished. Save the round anyway?`)) return;
     r.finishedAt = new Date().toISOString();
+    if (r.live) {
+      // Tell the other phones (and send any last edits), then stop sharing.
+      enqueue({ key: 'live:' + r.id, type: 'live-status', payload: { file: r.live.file, status: 'finished', ops: r.live.pending } });
+      delete r.live;
+    }
     state.history.unshift(r);
     state.round = null;
     save();
-    queueRound(r); // uploads now if sharing is set up, or later once it is
+    queueRound(r); // uploads now if the group is unlocked, or later once it is
     go('hist/' + r.id);
   },
   'abandon-round': () => {
-    if (!confirm('Discard this round? This cannot be undone.')) return;
+    const r = state.round;
+    if (!confirm(r.live ? 'Discard this round for everyone in it? This cannot be undone.' : 'Discard this round? This cannot be undone.')) return;
+    if (r.live) enqueue({ key: 'live:' + r.id, type: 'live-status', payload: { file: r.live.file, status: 'abandoned' } });
     state.round = null; save(); go('home');
+  },
+  'join-live': (d) => joinLive(d.file),
+  'refresh-live': () => refreshLiveList(true),
+  lock: () => {
+    if (!confirm('Lock this phone? You’ll need the group password to unlock it again.')) return;
+    state.sync.token = ''; state.sync.repo = ''; save(); render();
+  },
+  'copy-group': async () => {
+    const el = document.getElementById('group-json');
+    try { await navigator.clipboard.writeText(el.value); alert('Copied.'); } catch { el.select(); }
   },
   share: async (d) => {
     const r = d.id ? state.history.find((x) => x.id === d.id) : state.round;
@@ -1491,11 +1836,6 @@ const actions = {
     });
     render();
   },
-  'save-token': () => saveToken(),
-  'clear-token': () => {
-    if (!confirm('Disconnect shared data on this phone? Waiting uploads stay queued.')) return;
-    state.sync.token = ''; save(); render();
-  },
   flush: () => flushQueue(),
   'resend-round': (d) => {
     const r = state.history.find((x) => x.id === d.id);
@@ -1523,8 +1863,12 @@ function onField(el, committed) {
   if (ds.set) {
     if (ds.scope === 'round') state.round.settings = withDefaults(state.round.settings);
     const obj = ds.scope === 'round' ? state.round.settings : ui.draft.settings;
-    setPath(obj, ds.set, el.type === 'checkbox' ? val : el.tagName === 'SELECT' ? val : num(val));
-    if (ds.scope === 'round') save();
+    const v = el.type === 'checkbox' ? val : el.tagName === 'SELECT' ? val : num(val);
+    setPath(obj, ds.set, v);
+    if (ds.scope === 'round') {
+      if (committed) liveOp(['settings', ...ds.set.split('.')], v);
+      save();
+    }
     return;
   }
   if (ds.draft && committed) {
@@ -1563,16 +1907,20 @@ function onField(el, committed) {
   if (ds.wolfOverride != null && committed) {
     const hd = holeData(state.round, +ds.wolfOverride);
     hd.wolfOverride = val || null;
+    liveOp(['holes', ds.wolfOverride, 'wolfOverride'], hd.wolfOverride);
     save(); render();
   }
 }
 document.addEventListener('submit', (e) => {
-  if (e.target.dataset.form === 'find') {
-    e.preventDefault();
+  const form = e.target.dataset.form;
+  if (!form) return;
+  e.preventDefault();
+  if (form === 'find') {
     const input = e.target.elements.q;
     input.blur();
     findByName(input.value);
-  }
+  } else if (form === 'unlock') unlockGroup(e.target);
+  else if (form === 'setup') setupGroup(e.target);
 });
 document.addEventListener('input', (e) => onField(e.target, false));
 document.addEventListener('change', (e) => onField(e.target, true));
@@ -1580,9 +1928,18 @@ document.addEventListener('change', (e) => onField(e.target, true));
 /* ---------------- boot ---------------- */
 seedKnownPlayers();
 route();
+loadGroupConfig();
 pullShared();
 flushQueue();
-window.addEventListener('online', flushQueue);
+liveSync();
+window.addEventListener('online', () => { flushQueue(); liveSync(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') { liveSync(); flushQueue(); refreshLiveList(); }
+});
+// Check for other phones' edits every 8 seconds while a live round is on screen.
+setInterval(() => {
+  if (state.round && state.round.live && document.visibilityState === 'visible') liveSync();
+}, 8000);
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
   navigator.serviceWorker.register('sw.js').catch(() => {});
 }
