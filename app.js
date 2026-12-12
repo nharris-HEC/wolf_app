@@ -357,8 +357,7 @@ function renderHome() {
       <a class="btn tile" href="#sync">${ic('link')}Group</a>
       <a class="btn tile" href="#rules">${ic('book')}How to play</a>
     </div>
-    <p class="hint" style="text-align:center;margin-top:18px">${syncStatusLine()}</p>
-    <p class="hint" style="text-align:center">Tip: “Add to Home Screen” to use it like an app.</p>`;
+    <p class="hint" style="text-align:center;margin-top:18px">${syncStatusLine()}</p>`;
 }
 
 /* ---------------- setup ---------------- */
