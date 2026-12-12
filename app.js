@@ -28,8 +28,11 @@ const DEFAULT_SETTINGS = {
 // Group sharing: a Firebase Realtime Database (free plan). Paste its URL here,
 // e.g. https://wolf-golf-default-rtdb.firebaseio.com (no trailing slash). See README.
 const FIREBASE_URL = 'https://wolf-app-b9ec9-default-rtdb.firebaseio.com';
-// Everyone joins this group automatically unless they've joined another or left it.
-const DEFAULT_GROUP = 'F7F9TC';
+// Players, photos, handicaps, courses and finished rounds live in one shared library
+// that every copy of the app reads and writes, no group needed. Group codes are only
+// for sharing a round live while it's played.
+const LIBRARY = 'SHARED';
+const lpath = (p) => `groups/${LIBRARY}${p ? '/' + p : ''}`;
 
 // The regular group. Used to seed the directory if the shared list can't be loaded.
 const KNOWN_PLAYERS = [
@@ -83,7 +86,7 @@ function withDefaults(s) {
 /* ---------------- state ---------------- */
 function loadState() {
   const base = {
-    courses: [], roster: [], round: null, history: [], lastSettings: null, settingsV: 3,
+    courses: [], roster: [], round: null, history: [], lastSettings: null, settingsV: 3, libV: 1,
     sync: { group: '', name: '', pending: [], lastError: '' },
     shared: { results: [], pulledAt: null },
   };
@@ -97,6 +100,15 @@ function loadState() {
     s.sync = { ...base.sync, ...s.sync, pending: (s.sync.pending || []).filter((j) => j.path) };
     delete s.sync.token; delete s.sync.repo;
     if (s.round && s.round.live && !s.round.live.key) delete s.round.live;
+    // Players, courses and results moved from each group to the shared library (Dec 2026).
+    // Re-offer this phone's courses and photos, and send queued saves to the library.
+    if (!saved.libV) {
+      s.libV = 1;
+      (s.courses || []).forEach((c) => { delete c.shared; });
+      (s.roster || []).forEach((p) => { p.photoSynced = false; });
+      s.libUpload = true; // finished rounds that never reached the old group log
+      s.sync.pending.forEach((j) => { j.path = String(j.path).replace(/^groups\/[^/]+\/(players|courses|results)(?=\/|$)/, 'groups/SHARED/$1'); });
+    }
     return s;
   } catch {
     return base;
@@ -765,7 +777,7 @@ function renderCourses() {
     <button class="btn primary big block" data-action="find-course">${ic('locate')} Find a course near me</button>
     <section class="card">${items || '<p class="hint">No saved courses yet. Find one by GPS or name to pull in its scorecard, or enter one by hand.</p>'}</section>
     <button class="btn block" data-action="new-course">${ic('edit')} Enter a scorecard by hand</button>
-    <p class="hint">${unlocked() ? `Courses are shared with everyone in group <b>${esc(state.sync.group)}</b>.` : `Courses are saved on this phone. <a href="#sync">Join a group</a> to share them.`}</p>`;
+    <p class="hint">${fbReady() ? 'Saved courses are shared with everyone who uses the app.' : 'Courses are saved on this phone.'}</p>`;
 }
 
 /* ---------------- course finder (OpenGolfAPI) ---------------- */
@@ -1032,7 +1044,7 @@ function saveCourse() {
 }
 
 /* =========================================================================
-   Groups: shared player directory, round log and live rounds.
+   Shared library (players, photos, courses, results) for everyone, plus group codes for live rounds.
    Stored in a Firebase Realtime Database through its REST API (no sign-in).
    Each group lives under groups/<CODE>; anyone with the 6-letter code can read
    and write it. The database root can't be listed, so codes can't be browsed.
@@ -1076,20 +1088,20 @@ function fbSafe(v) {
 const coursePending = (id) => state.sync.pending.some((j) => j.key === 'course:' + id);
 
 function shareCourse(c) {
-  if (!unlocked()) return;
+  if (!fbReady()) return;
   const { shared, isNew, warnings, ...body } = c;
-  enqueue({ key: 'course:' + c.id, method: 'PUT', path: gpath(`courses/${c.id}`), body: { ...fbSafe(body), updatedAt: TS }, done: { course: c.id } });
+  enqueue({ key: 'course:' + c.id, method: 'PUT', path: lpath(`courses/${c.id}`), body: { ...fbSafe(body), updatedAt: TS }, done: { course: c.id } });
 }
 
 function deleteCourse(id) {
   const c = state.courses.find((x) => x.id === id);
   if (!c) return;
-  const everyone = unlocked() && c.shared;
-  if (!confirm(`Delete ${c.name}${everyone ? ' for everyone in the group' : ''}? Saved rounds keep their own copy.`)) return;
+  const everyone = fbReady() && c.shared;
+  if (!confirm(`Delete ${c.name}${everyone ? ' for everyone' : ''}? Saved rounds keep their own copy.`)) return;
   state.courses = state.courses.filter((x) => x.id !== id);
   if (ui.draft && ui.draft.courseId === id) { ui.draft.courseId = state.courses[0] ? state.courses[0].id : ''; ui.draft.teeIdx = 0; }
   save();
-  if (unlocked()) enqueue({ key: 'course:' + id, method: 'DELETE', path: gpath(`courses/${id}`) });
+  if (fbReady()) enqueue({ key: 'course:' + id, method: 'DELETE', path: lpath(`courses/${id}`) });
   ui.courseEdit = null;
   if (ui.view === 'courses') render(); else go('courses');
 }
@@ -1163,11 +1175,13 @@ async function fb(path, { method = 'GET', body, query = '' } = {}) {
 const asObj = (x) => (Array.isArray(x) ? Object.fromEntries(x.map((v, i) => [i, v]).filter(([, v]) => v != null)) : x && typeof x === 'object' ? x : {});
 
 async function pullShared() {
-  if (!unlocked()) return;
+  if (!fbReady()) return;
   try {
-    const [meta, players, results, courses] = await Promise.all([fb(gpath('meta')), fb(gpath('players')), fb(gpath('results')), fb(gpath('courses'))]);
-    if (!meta) { ui.groupGone = true; softRender(['sync', 'home', 'players']); return; }
-    state.sync.name = meta.name || '';
+    const [players, results, courses] = await Promise.all([fb(lpath('players')), fb(lpath('results')), fb(lpath('courses'))]);
+    if (unlocked()) { // the live-round group's name
+      const meta = await fb(gpath('meta'));
+      if (!meta) ui.groupGone = true; else state.sync.name = meta.name || '';
+    }
     const ps = Object.entries(asObj(players)).map(([id, p]) => ({ id, ...p }));
     mergeSharedPlayers(ps);
     // Handicap history, oldest first.
@@ -1268,13 +1282,13 @@ const sentIndexes = (players) => Object.fromEntries(players.map((p) => [p.id, p.
 
 // Save one player (new, renamed or new handicap) to the group right away.
 function savePlayer(p) {
-  if (!unlocked() || !p || !p.name.trim()) return;
-  enqueue({ key: 'player:' + p.id, method: 'PATCH', path: gpath('players'), body: rosterUpload([p]), done: { players: [p.id], indexes: sentIndexes([p]) } });
+  if (!fbReady() || !p || !p.name.trim()) return;
+  enqueue({ key: 'player:' + p.id, method: 'PATCH', path: lpath('players'), body: rosterUpload([p]), done: { players: [p.id], indexes: sentIndexes([p]) } });
 }
 function savePlayers(ps) {
   ps = ps.filter((p) => p.name.trim());
-  if (!unlocked() || !ps.length) return;
-  enqueue({ method: 'PATCH', path: gpath('players'), body: rosterUpload(ps), done: { players: ps.map((p) => p.id), indexes: sentIndexes(ps) } });
+  if (!fbReady() || !ps.length) return;
+  enqueue({ method: 'PATCH', path: lpath('players'), body: rosterUpload(ps), done: { players: ps.map((p) => p.id), indexes: sentIndexes(ps) } });
 }
 /* ---------- player photos ----------
    Shrunk on the phone to a 160px square JPEG (about 5–10 KB) and stored in the
@@ -1308,8 +1322,8 @@ async function setPhoto(id, file) {
 }
 
 function savePhoto(p) {
-  if (!unlocked()) return;
-  enqueue({ key: 'photo:' + p.id, method: 'PUT', path: gpath(`players/${p.id}/photo`), body: p.photo || null, done: { photo: p.id } });
+  if (!fbReady()) return;
+  enqueue({ key: 'photo:' + p.id, method: 'PUT', path: lpath(`players/${p.id}/photo`), body: p.photo || null, done: { photo: p.id } });
 }
 const photoPending = (id) => state.sync.pending.some((j) => j.key === 'photo:' + id);
 
@@ -1326,11 +1340,6 @@ async function createGroup(form) {
       if (!(await fb(`groups/${c}/meta`))) code = c;
     }
     await fb(`groups/${code}/meta`, { method: 'PUT', body: { name: name || 'Wolf group', createdAt: TS } });
-    // Start the directory with this phone's players.
-    const players = state.roster.filter((p) => p.name.trim());
-    if (players.length) await fb(`groups/${code}/players`, { method: 'PATCH', body: rosterUpload(players) });
-    for (const p of players.filter((x) => x.photo)) await fb(`groups/${code}/players/${p.id}/photo`, { method: 'PUT', body: p.photo });
-    players.forEach((p) => { p.dirty = false; p.shared = true; p.sharedIndex = p.index; });
     joinedGroup(code, name || 'Wolf group', true);
   } catch (e) {
     msg.textContent = e.offline ? 'No connection. Try again when you have signal.' : e.message;
@@ -1354,9 +1363,6 @@ function joinedGroup(code, name, created, opts = {}) {
   state.sync.group = code;
   state.sync.name = name;
   state.sync.lastError = '';
-  state.shared = { results: [], pulledAt: null };
-  state.courses.forEach((c) => { delete c.shared; }); // they get uploaded to the new group
-  state.roster.forEach((p) => { p.photoSynced = false; }); // photos too, if the group has none for them
   ui.groupGone = false;
   ui.justCreated = created;
   save();
@@ -1627,13 +1633,13 @@ function buildRoundPayload(r) {
   };
 }
 
-// Save a finished round to the group log, and the players' current handicaps with it.
+// Save a finished round to the shared results, and the players' current handicaps with it.
 function queueRound(r) {
-  if (!unlocked()) return;
+  if (!fbReady()) return;
   const ids = r.players.map((p) => p.id);
-  enqueue({ key: 'round:' + r.id, method: 'PUT', path: gpath(`results/${r.id}`), body: buildRoundPayload(r), done: { round: r.id } });
+  enqueue({ key: 'round:' + r.id, method: 'PUT', path: lpath(`results/${r.id}`), body: buildRoundPayload(r), done: { round: r.id } });
   const ps = state.roster.filter((p) => ids.includes(p.id));
-  if (ps.length) enqueue({ method: 'PATCH', path: gpath('players'), body: rosterUpload(ps), done: { players: ps.map((p) => p.id) } });
+  if (ps.length) enqueue({ method: 'PATCH', path: lpath('players'), body: rosterUpload(ps), done: { players: ps.map((p) => p.id) } });
 }
 
 function playerStats(p) {
@@ -1645,12 +1651,11 @@ function playerStats(p) {
 }
 
 function syncStatusLine() {
-  if (!fbReady()) return 'Group sharing isn’t set up in this copy of the app.';
-  if (!unlocked()) return `<a href="#sync">Join or start a group</a> to share players, results and live scoring.`;
+  if (!fbReady()) return 'Sharing isn’t set up in this copy of the app.';
   const n = state.sync.pending.length;
-  const g = `Group <b>${esc(state.sync.group)}</b>${state.sync.name ? ` · ${esc(state.sync.name)}` : ''}`;
-  if (n) return `${g} · ${plural(n, 'change')} waiting to send · <a href="#sync">Details</a>`;
-  return `${g} · <a href="#sync">Details</a>`;
+  const wait = n ? ` · ${plural(n, 'change')} waiting to send` : '';
+  if (!unlocked()) return `Players, courses and stats are shared with everyone${wait}. <a href="#sync">Join a group</a> to share rounds live.`;
+  return `Live rounds: group <b>${esc(state.sync.group)}</b>${state.sync.name ? ` · ${esc(state.sync.name)}` : ''}${wait} · <a href="#sync">Details</a>`;
 }
 
 /* ---------------- player directory ---------------- */
@@ -1658,25 +1663,25 @@ function renderRoster() {
   const list = [...state.roster].sort((a, b) => a.name.localeCompare(b.name));
   const items = list.map((p) => {
     const stats = playerStats(p);
-    const sending = unlocked() && playerPending(p.id);
+    const sending = fbReady() && playerPending(p.id);
     return `
     <div class="list-item dir-row">
       <a href="#player/${esc(p.id)}" class="who grow dir-name" style="color:inherit;text-decoration:none">${avatar(p, 40)}<div style="min-width:0">
         <b>${esc(p.name)}</b>
-        <div class="sub">${stats || (p.shared ? 'No group rounds yet' : unlocked() ? 'Saving to group…' : 'On this phone only')}${sending && p.shared ? ' · saving…' : ''}</div>
+        <div class="sub">${stats || (p.shared ? 'No rounds yet' : fbReady() ? 'Saving…' : 'On this phone only')}${sending && p.shared ? ' · saving…' : ''}</div>
       </div></a>
       <div class="idx-col"><input type="number" inputmode="decimal" step="0.1" placeholder="—" value="${esc(p.index)}" data-roster="${p.id}:index" aria-label="Handicap index for ${esc(p.name)}"></div>
     </div>`;
   }).join('');
   const pulled = state.shared.pulledAt ? `Updated ${new Date(state.shared.pulledAt).toLocaleString()}.` : '';
-  return `${backBar('Players', 'home', unlocked() ? `<button class="btn sm" data-action="refresh-shared" aria-label="Refresh">${ic('refresh')} Refresh</button>` : '')}
+  return `${backBar('Players', 'home', fbReady() ? `<button class="btn sm" data-action="refresh-shared" aria-label="Refresh">${ic('refresh')} Refresh</button>` : '')}
     <div class="notice">${syncStatusLine()}</div>
     <section class="card">
       <div class="row hint"><span class="spacer">Name · tap for photo and stats</span><span style="width:80px">Index</span></div>
       ${items || '<p class="hint">No players yet.</p>'}
     </section>
     <button class="btn block" data-action="add-roster-new">${ic('plus')} Add player</button>
-    <p class="hint">${unlocked() ? 'New players, name changes and handicap updates save to the group as soon as you make them.' : 'Join a group to share players and handicaps.'} ${pulled}</p>`;
+    <p class="hint">${fbReady() ? 'New players, names, handicaps and photos save for everyone who uses the app as soon as you make them.' : ''} ${pulled}</p>`;
 }
 
 /* ---------------- stats ---------------- */
@@ -1693,8 +1698,8 @@ const moneyCls = (v) => (v > 0.004 ? 'money-pos' : v < -0.004 ? 'money-neg' : ''
 const rowsFor = (p) => state.shared.results.filter((x) => x.player_id === p.id || String(x.player || '').toLowerCase() === p.name.toLowerCase());
 
 function renderStats() {
-  if (!unlocked()) {
-    return `${backBar('Stats')}<section class="card"><p>Stats come from the rounds saved to your group.</p>
+  if (!fbReady()) {
+    return `${backBar('Stats')}<section class="card"><p>Stats need the shared database, which isn’t set up in this copy of the app.</p>
       <a class="btn primary block" href="#sync">Join or start a group</a></section>`;
   }
   const rows = state.roster.map((p) => ({ p, s: statsFor(rowsFor(p)) })).filter((x) => x.s.rounds)
@@ -1703,14 +1708,14 @@ function renderStats() {
   const recent = [...new Map(state.shared.results.map((x) => [x.round_id, x])).values()].slice(0, 10);
   return `${backBar('Stats', 'home', `<button class="btn sm" data-action="refresh-shared" aria-label="Refresh">${ic('refresh')} Refresh</button>`)}
     <section class="card">
-      <div class="eyebrow">${esc(state.sync.name || 'Group')} · ${plural(rounds, 'round')}</div>
+      <div class="eyebrow">All players · ${plural(rounds, 'round')}</div>
       ${rows.length ? `<table class="stats">
         <thead><tr><th>Player</th><th>Rds</th><th>Avg net</th><th>Wolf</th><th>$</th></tr></thead>
         <tbody>${rows.map(({ p, s }) => `<tr data-action="go" data-to="player/${esc(p.id)}">
           <td><div class="who">${avatar(p, 30)}<div><b>${esc(p.name)}</b><div class="sub">Index ${fmtIdx(p.index)}</div></div></div></td><td>${s.rounds}</td><td>${s.avgNet}</td>
           <td>${s.w}-${s.l}${s.t ? '-' + s.t : ''}</td><td class="${moneyCls(s.money)}"><b>${fmtMoney(s.money)}</b></td></tr>`).join('')}</tbody>
       </table><p class="hint">Averages use 18-hole rounds. Wolf is won-lost(-tied) on holes as wolf. Tap a player for details.</p>`
-      : '<p class="hint">No rounds saved yet. Finished rounds appear here for everyone in the group.</p>'}
+      : '<p class="hint">No rounds saved yet. Finished rounds appear here for everyone.</p>'}
     </section>
     ${recent.length ? `<section class="card"><h3>Recent rounds</h3>${recent.map((x) => {
       const ps = state.shared.results.filter((y) => y.round_id === x.round_id).sort((a, b) => num(b.money) - num(a.money));
@@ -1724,7 +1729,7 @@ function renderPlayer() {
   const rows = rowsFor(p);
   const s = statsFor(rows);
   const hist = (state.shared.hcp && state.shared.hcp[p.id]) || [];
-  const sending = unlocked() && playerPending(p.id);
+  const sending = fbReady() && playerPending(p.id);
   return `${backBar(p.name, 'players')}
     <section class="card center">
       <label class="photo-pick" aria-label="Change photo">${avatar(p, 112)}
@@ -1739,7 +1744,7 @@ function renderPlayer() {
     <section class="card">
       <label class="f"><span>Name</span><input type="text" value="${esc(p.name)}" data-roster="${p.id}:name"></label>
       <label class="f"><span>Handicap index</span><input type="number" inputmode="decimal" step="0.1" placeholder="—" value="${esc(p.index)}" data-roster="${p.id}:index"></label>
-      <p class="hint">${!unlocked() ? 'Saved on this phone. Join a group to share it.' : sending ? 'Saving to the group…' : p.shared ? `${ic('check')} Saved to the group.` : 'Saving to the group…'}</p>
+      <p class="hint">${!fbReady() ? 'Saved on this phone.' : sending || !p.shared ? 'Saving…' : `${ic('check')} Saved for everyone.`}</p>
     </section>
     ${s.rounds ? `<section class="card"><h3>Record</h3>
       <div class="statgrid">
@@ -1761,7 +1766,7 @@ function renderPlayer() {
       <table class="stats"><thead><tr><th>Date</th><th>Course</th><th>Gross</th><th>Net</th><th>Pts</th><th>$</th></tr></thead>
       <tbody>${rows.slice(0, 30).map((x) => `<tr><td>${esc(String(x.date).slice(5))}</td><td>${esc(x.course)}${num(x.holes_played) < 18 ? ` <span class="sub">(${x.holes_played})</span>` : ''}</td>
         <td>${x.gross ?? '—'}</td><td>${x.net ?? '—'}</td><td>${x.points ?? 0}</td><td class="${moneyCls(num(x.money))}">${fmtMoney(num(x.money))}</td></tr>`).join('')}</tbody></table>
-    </section>` : `<p class="hint">${unlocked() ? 'No group rounds yet.' : ''}</p>`}
+    </section>` : `<p class="hint">No rounds yet.</p>`}
     ${p.shared ? '' : `<button class="btn danger block" data-action="delete-roster" data-id="${p.id}">Remove from this phone</button>`}`;
 }
 
@@ -1788,7 +1793,7 @@ function renderSync() {
       </section>
       ${ui.groupGone ? '<div class="notice warn">This group no longer exists on the server. Leave it and start or join another.</div>' : ''}
       <section class="card">
-        <p>This phone shares the player directory, saves finished rounds to the group and can join live rounds.</p>
+        <p>Rounds started on this phone are shared live with the group: anyone in it sees scores as they're entered and can join from their home screen to help keep score.</p>
         ${n ? `<div class="notice">${plural(n, 'change')} waiting to send.${state.sync.lastError ? ` ${esc(state.sync.lastError)}` : ''}</div>
           <button class="btn block" data-action="flush">${ic('share')} Send now</button>` : '<p class="hint">Everything is sent.</p>'}
         <button class="btn danger" data-action="leave-group">Leave group</button>
@@ -1807,7 +1812,7 @@ function renderSync() {
     </section>
     <section class="card">
       <h3>Start a group</h3>
-      <p>For the organizer. You get a 6-letter code to share. Your player list becomes the group's directory.</p>
+      <p>Get a 6-letter code to share so others can follow and score your rounds live. Players, courses and stats are shared with everyone either way.</p>
       <form data-form="create" autocomplete="off">
         <label class="f"><span>Group name (optional)</span><input type="text" name="name" maxlength="40" placeholder="Saturday Wolf"></label>
         <button class="btn block" type="submit">${ic('plus')} Create group</button>
@@ -1840,15 +1845,15 @@ function renderHistoryDetail() {
   const C = computeRound(r);
   const pending = state.sync.pending.some((j) => j.key === 'round:' + r.id);
   const status = r.savedElsewhere
-    ? `${ic('check')} Finished and saved to the group log by another phone.`
+    ? `${ic('check')} Finished and saved by another phone.`
     : r.syncedAt
-    ? `${ic('check')} Saved to the group log ${new Date(r.syncedAt).toLocaleString()}`
+    ? `${ic('check')} Saved for everyone ${new Date(r.syncedAt).toLocaleString()}`
     : pending
-      ? (unlocked() ? `Waiting to upload${state.sync.lastError ? `: ${esc(state.sync.lastError)}` : '…'}` : 'Will upload once this phone <a href="#sync">joins a group</a>.')
-      : 'Not saved to the group log.';
+      ? `Waiting to upload${state.sync.lastError ? `: ${esc(state.sync.lastError)}` : '…'}`
+      : 'Not saved for everyone yet.';
   return `${backBar(new Date(r.date).toLocaleDateString(), 'history', `<button class="btn sm" data-action="share" data-id="${r.id}">${ic('share')} Share</button>`)}
     <div class="notice row wrap"><span class="spacer">${status}</span>
-      ${unlocked() && !pending ? `<button class="btn sm" data-action="resend-round" data-id="${r.id}">${r.syncedAt ? 'Re-send' : 'Upload'}</button>` : ''}</div>
+      ${fbReady() && !pending ? `<button class="btn sm" data-action="resend-round" data-id="${r.id}">${r.syncedAt ? 'Re-send' : 'Upload'}</button>` : ''}</div>
     ${boardHtml(r, C)}
     <section class="card"><h3>Scorecard</h3>${cardTable(r, C, false)}</section>
     <button class="btn danger block" data-action="delete-history" data-id="${r.id}">Delete this round</button>`;
@@ -2002,10 +2007,10 @@ const actions = {
   'leave-group': () => {
     if (!confirm('Leave this group? You can rejoin any time with the code.')) return;
     if (state.round && state.round.live) stopLive(state.round);
-    state.sync.group = ''; state.sync.name = ''; state.sync.pending = []; state.sync.lastError = '';
-    state.sync.optedOut = true; // don't put them straight back in the default group
-    state.shared = { results: [], pulledAt: null }; ui.liveList = [];
-    state.courses.forEach((c) => { delete c.shared; });
+    // Only the live-round group is left; players, courses and results stay shared.
+    state.sync.pending = state.sync.pending.filter((j) => !String(j.path).startsWith(`groups/${state.sync.group}/`));
+    state.sync.group = ''; state.sync.name = ''; state.sync.lastError = '';
+    ui.liveList = [];
     save(); go('sync');
   },
   'share-code': async () => {
@@ -2045,7 +2050,7 @@ const actions = {
 
   'remove-photo': (d) => {
     const p = state.roster.find((x) => x.id === d.id);
-    if (!p || !confirm('Remove this photo' + (unlocked() ? ' for everyone in the group?' : '?'))) return;
+    if (!p || !confirm('Remove this photo' + (fbReady() ? ' for everyone?' : '?'))) return;
     delete p.photo; save(); savePhoto(p); render();
   },
   'delete-roster': (d) => {
@@ -2068,8 +2073,15 @@ const actions = {
     if (r) { queueRound(r); render(); }
   },
   'delete-history': (d) => {
-    if (!confirm('Delete this round from history?')) return;
-    state.history = state.history.filter((r) => r.id !== d.id); save(); go('history');
+    const r = state.history.find((x) => x.id === d.id);
+    const everyone = fbReady() && r && (r.syncedAt || state.sync.pending.some((j) => j.key === 'round:' + r.id));
+    if (!confirm(everyone ? 'Delete this round from history and from everyone’s Stats?' : 'Delete this round from history?')) return;
+    if (everyone) {
+      state.sync.pending = state.sync.pending.filter((j) => j.key !== 'round:' + r.id);
+      enqueue({ key: 'round:' + r.id, method: 'DELETE', path: lpath(`results/${r.id}`) });
+      state.shared.results = (state.shared.results || []).filter((x) => x.round_id !== r.id);
+    }
+    state.history = state.history.filter((x) => x.id !== d.id); save(); go('history');
   },
 };
 
@@ -2159,8 +2171,7 @@ document.addEventListener('change', (e) => onField(e.target, true));
 /* ---------------- boot ---------------- */
 seedKnownPlayers();
 route();
-// First open (or never joined): join the group's default code quietly.
-if (fbReady() && DEFAULT_GROUP && !state.sync.group && !state.sync.optedOut && !/^#join\//.test(location.hash)) joinGroup(DEFAULT_GROUP, { quiet: true });
+if (state.libUpload) { delete state.libUpload; state.history.filter((r) => !r.syncedAt).forEach(queueRound); save(); }
 pullShared();
 flushQueue();
 openLive(state.round);
