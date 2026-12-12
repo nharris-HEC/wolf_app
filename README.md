@@ -38,12 +38,14 @@ Open the URL on your phone. On iPhone, tap **Share → Add to Home Screen** in S
 ## Default scoring
 | Outcome | Points |
 |---|---|
-| Wolf + partner win | 2 each |
-| Opponents beat wolf + partner | 3 each |
-| Lone Wolf wins | 4 |
-| Lone Wolf loses | 1 to each opponent |
-| Blind Wolf wins | 6 |
-| Blind Wolf loses | 2 to each opponent |
+| Wolf + Partner Win | 2 each |
+| Opponents Beat Wolf Team | 3 each |
+| Lone Wolf Wins | 4 |
+| Lone Wolf Loses | 0 |
+| Blind Wolf Wins | 4 |
+| Blind Wolf Loses | 0 |
+
+Also by default: tied holes carry over, the wolf keeps rotating on the leftover holes, and the wolf tees off last.
 
 At the end, every player settles the points difference with every other player at the $/point rate. All of these values can be changed per round under **Game settings**.
 

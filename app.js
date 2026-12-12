@@ -14,17 +14,17 @@ const DEFAULT_SETTINGS = {
     teamWin: 2,   // wolf + partner win: each gets
     oppWin: 3,    // opponents beat wolf + partner: each gets
     loneWin: 4,   // lone wolf wins: wolf gets
-    loneLoss: 1,  // lone wolf loses: each opponent gets
-    blindWin: 6,  // blind wolf wins: wolf gets
-    blindLoss: 2, // blind wolf loses: each opponent gets
+    loneLoss: 0,  // lone wolf loses: each opponent gets
+    blindWin: 4,  // blind wolf wins: wolf gets
+    blindLoss: 0, // blind wolf loses: each opponent gets
   },
   dollarsPerPoint: 1,
   allowance: 100,         // % of course handicap
   playOffLow: true,       // strokes relative to the lowest handicap
   useNet: true,           // decide holes on net (true) or gross (false)
-  carryover: false,       // tied holes carry points to the next hole
-  lastHolesRule: 'lowest',// leftover holes: 'lowest' = last-place player is wolf, 'rotate'
-  wolfTees: 'first',      // wolf hits 'first' or 'last'
+  carryover: true,        // tied holes carry points to the next hole
+  lastHolesRule: 'rotate',// leftover holes: 'rotate', or 'lowest' = last-place player is wolf
+  wolfTees: 'last',       // wolf hits 'first' or 'last'
 };
 // Group sharing: a Firebase Realtime Database (free plan). Paste its URL here,
 // e.g. https://wolf-golf-default-rtdb.firebaseio.com (no trailing slash). See README.
@@ -62,12 +62,10 @@ const wolfIc = (cls = '') => `<img class="wolf-ic ${cls}" src="img/wolf.png" alt
 // Player photo (or initials) from the directory, by player id or object.
 function avatar(who, size = 32) {
   const p = typeof who === 'string' ? state.roster.find((x) => x.id === who) : who;
-  const name = p ? p.name : '?';
-  const ini = name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase() || '?';
-  const st = `width:${size}px;height:${size}px;font-size:${Math.round(size * 0.4)}px`;
+  const st = `width:${size}px;height:${size}px;--ico:${Math.round(size * 0.62)}px`;
   return p && p.photo
     ? `<img class="av" src="${esc(p.photo)}" alt="" style="${st}">`
-    : `<span class="av av-ini" style="${st}" aria-hidden="true">${esc(ini)}</span>`;
+    : `<span class="av av-none" style="${st}" aria-hidden="true">${ic('golf')}</span>`;
 }
 const getPath = (o, p) => p.split('.').reduce((x, k) => (x == null ? x : x[k]), o);
 function setPath(o, p, v) {
@@ -84,7 +82,7 @@ function withDefaults(s) {
 /* ---------------- state ---------------- */
 function loadState() {
   const base = {
-    courses: [], roster: [], round: null, history: [], lastSettings: null,
+    courses: [], roster: [], round: null, history: [], lastSettings: null, settingsV: 2,
     sync: { group: '', name: '', pending: [], lastError: '' },
     shared: { results: [], pulledAt: null },
   };
@@ -92,6 +90,8 @@ function loadState() {
     const saved = JSON.parse(localStorage.getItem(STORE_KEY));
     if (!saved) return base;
     const s = { ...base, ...saved };
+    // v2 defaults (Dec 2026): reset remembered settings once so new rounds use them.
+    if ((saved.settingsV || 1) < 2) { s.lastSettings = null; s.settingsV = 2; }
     // Drop leftovers from the old GitHub-based sharing.
     s.sync = { ...base.sync, ...s.sync, pending: (s.sync.pending || []).filter((j) => j.path) };
     delete s.sync.token; delete s.sync.repo;
@@ -453,25 +453,25 @@ function settingsForm(s, scope) {
       ${opts.map(([v, l]) => `<option value="${v}" ${getPath(s, path) === v ? 'selected' : ''}>${l}</option>`).join('')}
     </select></label>`;
   return `<div class="form-grid">
-    <h4>Points (each player on the winning side)</h4>
-    ${field('Wolf + partner win', 'points.teamWin')}
-    ${field('Others beat wolf team', 'points.oppWin')}
-    ${field('Lone wolf wins', 'points.loneWin')}
-    ${field('Lone wolf loses', 'points.loneLoss')}
-    ${field('Blind wolf wins', 'points.blindWin')}
-    ${field('Blind wolf loses', 'points.blindLoss')}
+    <h4>Points (Each Player On The Winning Side)</h4>
+    ${field('Wolf + Partner Win', 'points.teamWin')}
+    ${field('Opponents Beat Wolf Team', 'points.oppWin')}
+    ${field('Lone Wolf Wins', 'points.loneWin')}
+    ${field('Lone Wolf Loses', 'points.loneLoss')}
+    ${field('Blind Wolf Wins', 'points.blindWin')}
+    ${field('Blind Wolf Loses', 'points.blindLoss')}
     <h4>Money</h4>
-    ${field('$ per point', 'dollarsPerPoint', 0.25)}
+    ${field('$ Per Point', 'dollarsPerPoint', 0.25)}
     <div></div>
     <h4>Handicaps</h4>
     ${field('Allowance %', 'allowance', 5)}
     <div></div>
-    ${toggle('Play off the low handicap', 'playOffLow')}
-    ${toggle('Decide holes on net scores', 'useNet')}
+    ${toggle('Play Off The Low Handicap', 'playOffLow')}
+    ${toggle('Decide Holes On Net Scores', 'useNet')}
     <h4>Rules</h4>
-    ${toggle('Tied holes carry over (next hole worth more)', 'carryover')}
-    ${select('Leftover holes (e.g. 17 & 18 with four players)', 'lastHolesRule', [['lowest', 'Player in last place is the wolf'], ['rotate', 'Keep rotating']])}
-    ${select('Wolf tees off', 'wolfTees', [['first', 'First'], ['last', 'Last']])}
+    ${toggle('Tied Holes Carry Over (Next Hole Worth More)', 'carryover')}
+    ${select('Leftover Holes (17 & 18 With Four Players)', 'lastHolesRule', [['rotate', 'Keep Rotating'], ['lowest', 'Player In Last Place Is The Wolf']])}
+    ${select('Wolf Tees Off', 'wolfTees', [['last', 'Last'], ['first', 'First']])}
   </div>`;
 }
 
@@ -589,12 +589,12 @@ function renderPlay() {
   if (!dec) result = `<p class="hint">Waiting on the wolf's call.</p>`;
   else if (!h.complete) result = `<p class="hint">Enter everyone's score to settle the hole.</p>`;
   else if (h.result === 'tie') {
-    result = `<div class="big">Hole halved (${h.wolfBest} – ${h.oppBest})</div>
+    result = `<div class="big">Hole Halved (${h.wolfBest} – ${h.oppBest})</div>
       <p class="hint">${S.carryover ? `Points carry: next hole is worth ${h.carryAfter + 1}×.` : 'No points awarded.'}</p>`;
   } else {
     const side = h.result === 'wolf'
-      ? (dec.type === 'partner' ? `${name(h.wolf)} & ${name(dec.partner)} win` : `${dec.type === 'blind' ? 'Blind' : 'Lone'} Wolf ${name(h.wolf)} wins`)
-      : (dec.type === 'partner' ? 'Opponents win' : `${name(h.wolf)} loses`);
+      ? (dec.type === 'partner' ? `${name(h.wolf)} & ${name(dec.partner)} Win` : `${dec.type === 'blind' ? 'Blind' : 'Lone'} Wolf ${name(h.wolf)} Wins`)
+      : (dec.type === 'partner' ? 'Opponents Win' : `${dec.type === 'blind' ? 'Blind' : 'Lone'} Wolf ${name(h.wolf)} Loses`);
     const award = Object.entries(h.pts).map(([id, v]) => `<span>${name(id)} <b>+${v}</b></span>`).join('');
     result = `<div class="big">${side}</div><p class="hint">${S.useNet ? 'Net' : 'Gross'} best ball ${h.wolfBest} vs ${h.oppBest}</p>
       <div class="mini" style="justify-content:center">${award}</div>`;
@@ -652,7 +652,8 @@ function renderPlay() {
 
 /* ---------------- scorecard ---------------- */
 function cardTable(r, C, interactive) {
-  const name = (id) => esc(pname(r, id));
+  // First name + last initial keeps the frozen name column narrow.
+  const short = (id) => { const w = pname(r, id).trim().split(/\s+/); return esc(w.length > 1 ? `${w[0]} ${w[w.length - 1][0]}` : w[0]); };
   const hs = C.holes;
   const clickAttr = (k) => (interactive ? ` class="hl" data-action="goto-play" data-k="${k}"` : '');
   const head = `<tr class="head"><th>Hole</th>${hs.map((h, k) => `<th${clickAttr(k)}>${h.num}</th>`).join('')}<th>Tot</th></tr>`;
@@ -664,7 +665,7 @@ function cardTable(r, C, interactive) {
     return `<td>${esc(pname(r, h.wolf).slice(0, 3))}${mark}</td>`;
   }).join('')}<td></td></tr>`;
 
-  const grossRows = r.order.map((id) => `<tr><td>${name(id)}</td>${hs.map((h, k) => {
+  const grossRows = r.order.map((id) => `<tr><td><span class="who-sm">${avatar(id, 22)}${short(id)}</span></td>${hs.map((h, k) => {
     const g = h.gross[id];
     const team = h.wolfTeam ? (h.wolfTeam.includes(id) ? 'tw' : 'to') : '';
     const st = h.strokes[id];
@@ -672,14 +673,14 @@ function cardTable(r, C, interactive) {
     return `<td class="${team} ${interactive ? 'hl' : ''}" ${interactive ? `data-action="goto-play" data-k="${k}"` : ''}><span class="mk ${scoreClass(g, h.par)}">${g == null ? '' : g}</span>${sup}</td>`;
   }).join('')}<td class="tot">${C.thru[id] ? C.gross[id] : ''}</td></tr>`).join('');
 
-  const ptsRows = r.order.map((id) => `<tr><td>${name(id)} <span class="muted">pts</span></td>${hs.map((h) =>
+  const ptsRows = r.order.map((id) => `<tr><td><span class="who-sm">${avatar(id, 22)}${short(id)}</span></td>${hs.map((h) =>
     `<td>${h.pts[id] ? `<span class="pts-pos">${h.pts[id]}</span>` : h.complete ? '<span class="muted">·</span>' : ''}</td>`).join('')}
     <td class="tot">${C.totals[id]}</td></tr>`).join('');
 
   return `<div class="tbl-wrap"><table class="card-tbl">${head}${parRow}${siRow}${wolfRow}
     <tr class="sep"><td colspan="${hs.length + 2}"></td></tr>${grossRows}
-    <tr class="sep"><td colspan="${hs.length + 2}"></td></tr>${ptsRows}</table></div>
-    <p class="hint">Blue = wolf's side, grey = opponents. ○ birdie, ◎ eagle, □ bogey, ⧈ double+. • = stroke received. L = lone wolf, B = blind wolf.${interactive ? ' Tap a hole to edit it.' : ''}</p>`;
+    <tr class="sep"><td colspan="${hs.length + 2}" class="sep-label">Points</td></tr>${ptsRows}</table></div>
+    <p class="hint">Blue = wolf's side, grey = opponents. ○ birdie, ◎ eagle, □ bogey, ⧈ double+. • = stroke received. L = Lone Wolf, B = Blind Wolf.${interactive ? ' Tap a hole to edit it.' : ''}</p>`;
 }
 
 function renderCardView() {
@@ -1853,19 +1854,19 @@ function renderRules() {
     <h3>The basics</h3>
     <ul>
       <li>Set a tee-off order. The wolf rotates each hole: player 1 on hole 1, player 2 on hole 2, and so on.</li>
-      <li>The wolf tees off first (or last, depending on your group) and watches each drive. Right after a player hits, the wolf can pick them as a partner. Once the next player tees off, that player can't be picked.</li>
+      <li>The wolf tees off last by default (or first, if your group prefers) and watches each drive. Right after a player hits, the wolf can pick them as a partner. Once the next player tees off, that player can't be picked.</li>
       <li>If the wolf passes on everyone, they play <b>Lone Wolf</b>, one against the rest.</li>
       <li>A <b>Blind Wolf</b> is declared before anyone tees off, for bigger stakes.</li>
       <li>Each side counts its best (net) ball. The lower score wins the hole; equal scores halve it.</li>
     </ul>
     <h3>Points <small>(the defaults; change them in settings)</small></h3>
     <ul>
-      <li>Wolf + partner win: <b>${P.teamWin}</b> each. The others win instead: <b>${P.oppWin}</b> each.</li>
-      <li>Lone Wolf wins: <b>${P.loneWin}</b>. Lone Wolf loses: <b>${P.loneLoss}</b> to each opponent.</li>
-      <li>Blind Wolf wins: <b>${P.blindWin}</b>. Blind Wolf loses: <b>${P.blindLoss}</b> to each opponent.</li>
+      <li>Wolf + Partner Win: <b>${P.teamWin}</b> each. Opponents Win: <b>${P.oppWin}</b> each.</li>
+      <li>Lone Wolf Wins: <b>${P.loneWin}</b>. Lone Wolf Loses: <b>${P.loneLoss}</b> to each opponent.</li>
+      <li>Blind Wolf Wins: <b>${P.blindWin}</b>. Blind Wolf Loses: <b>${P.blindLoss}</b> to each opponent.</li>
     </ul>
     <h3>The final holes</h3>
-    <p>With four players, 16 holes rotate evenly. By default the player in <b>last place</b> is the wolf on 17 and 18 so they can catch up. If there's a tie for last, change the wolf in “Hole options”.</p>
+    <p>With four players, 16 holes rotate evenly. By default the wolf <b>keeps rotating</b> on 17 and 18. Your group can instead make the player in <b>last place</b> the wolf on those holes so they can catch up (Settings → Leftover Holes). You can always change the wolf on a hole in “Hole options”.</p>
     <h3>Handicaps</h3>
     <p>The app works out each player's course handicap (index × slope ÷ 113 + rating − par), applies the allowance, and by default plays everyone off the low handicap. Strokes go on holes by stroke index; the dots show where.</p>
     <h3>Paying up</h3>

@@ -362,7 +362,6 @@ table.stats td .sub, table.stats td.sub { font-size: .75rem; color: var(--grey-5
 .statgrid b { display: block; font-family: 'Barlow Condensed', sans-serif; font-size: 1.5rem; font-weight: 700; color: var(--navy-900); }
 .statgrid span { font-size: .72rem; color: var(--grey-500); text-transform: uppercase; letter-spacing: .04em; }
 .av { display: inline-flex; flex: none; border-radius: 50%; object-fit: cover; vertical-align: middle; background: var(--navy-100); }
-.av-ini { align-items: center; justify-content: center; background: var(--navy-800); color: #fff; font-family: 'Barlow Condensed', sans-serif; font-weight: 700; letter-spacing: .02em; }
 .who { display: flex; align-items: center; gap: 8px; }
 .chip .av { margin: -2px 2px -2px -4px; }
 .dir-row > a { display: flex; }
@@ -371,3 +370,7 @@ table.stats td .sub, table.stats td.sub { font-size: .75rem; color: var(--grey-5
 .photo-btn { position: absolute; right: 2px; bottom: 2px; width: 32px; height: 32px; border-radius: 50%; background: var(--navy-800); color: #fff; display: flex; align-items: center; justify-content: center; border: 2px solid #fff; }
 .photo-btn .i { width: 16px; height: 16px; }
 .dir-name b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.av-none { align-items: center; justify-content: center; background: var(--grey-100); color: var(--grey-300); box-shadow: inset 0 0 0 1px var(--grey-200); }
+.av-none .i { width: var(--ico, 60%); height: var(--ico, 60%); stroke-width: 1.8; }
+.who-sm { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.card-tbl td.sep-label { text-align: left; font-size: .7rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--grey-500); padding-top: 6px; }
