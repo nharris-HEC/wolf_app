@@ -27,6 +27,16 @@ const DEFAULT_SETTINGS = {
   wolfTees: 'first',      // wolf hits 'first' or 'last'
 };
 
+// Shared data lives as CSV files in this GitHub repo (see .github/workflows/save-data.yml).
+const REPO = 'nharris-HEC/wolf_app';
+const SHARED_BASE = `https://raw.githubusercontent.com/${REPO}/main/data/`;
+
+// The regular group. Used to seed the directory if the shared list can't be loaded.
+const KNOWN_PLAYERS = [
+  'Aidan Gray', 'Peter Gebert', 'Nick Harris', 'Nick Smith', 'Connor Sesnon', 'Jory Simpson',
+  'Nate Harris', 'Keaton Gray', 'Preston White', 'Carson Corbaley', 'Ryan Benjamin',
+];
+
 // Generic par-72 template used when adding a course (edit to match the real card).
 const TEMPLATE_PARS = [4, 4, 3, 5, 4, 4, 3, 4, 5, 4, 3, 4, 5, 4, 4, 3, 4, 5];
 const TEMPLATE_SI = [7, 11, 15, 1, 3, 13, 17, 9, 5, 8, 12, 16, 2, 4, 14, 18, 10, 6];
@@ -36,7 +46,12 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
 const uid = () => Math.random().toString(36).slice(2, 10);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const num = (v, d = 0) => { const n = parseFloat(v); return Number.isFinite(n) ? n : d; };
-const fmtIdx = (v) => (v < 0 ? '+' + Math.abs(v) : String(v));
+const fmtIdx = (v) => (v === '' || v == null ? '—' : v < 0 ? '+' + Math.abs(v) : String(v));
+const slugify = (s) => String(s).toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+const localDate = (d = new Date()) => {
+  const x = new Date(d);
+  return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
+};
 const fmtMoney = (v) => {
   const a = Math.abs(Math.round(v * 100) / 100);
   const s = Number.isInteger(a) ? String(a) : a.toFixed(2);
@@ -59,7 +74,11 @@ function withDefaults(s) {
 
 /* ---------------- state ---------------- */
 function loadState() {
-  const base = { courses: [], roster: [], round: null, history: [], lastSettings: null };
+  const base = {
+    courses: [], roster: [], round: null, history: [], lastSettings: null,
+    sync: { token: '', pending: [], lastError: '' },
+    shared: { results: [], pulledAt: null },
+  };
   try {
     const saved = JSON.parse(localStorage.getItem(STORE_KEY));
     return saved ? { ...base, ...saved } : base;
@@ -257,7 +276,7 @@ function render() {
   const views = {
     home: renderHome, setup: renderSetup, play: renderPlay, card: renderCardView,
     board: renderBoardView, menu: renderMenu, courses: renderCourses, course: renderCourseEdit, find: renderFind,
-    players: renderRoster, history: renderHistory, hist: renderHistoryDetail, rules: renderRules,
+    players: renderRoster, history: renderHistory, hist: renderHistoryDetail, rules: renderRules, sync: renderSync,
   };
   app.innerHTML = (views[ui.view] || renderHome)();
   renderTabs();
@@ -308,7 +327,8 @@ function renderHome() {
       <a class="btn tile" href="#history">${ic('clock')}History</a>
       <a class="btn tile" href="#rules">${ic('book')}How to play</a>
     </div>
-    <p class="hint" style="text-align:center;margin-top:18px">Data is saved on this device only. Tip: “Add to Home Screen” to use it like an app.</p>`;
+    <p class="hint" style="text-align:center;margin-top:18px">${syncStatusLine()}</p>
+    <p class="hint" style="text-align:center">Tip: “Add to Home Screen” to use it like an app.</p>`;
 }
 
 /* ---------------- setup ---------------- */
@@ -379,7 +399,7 @@ function renderSetup() {
       <h3>Players <small>· in wolf order</small></h3>
       ${players || '<p class="hint">Add 3–5 players. Four is the classic game.</p>'}
       ${rosterChips.length ? `<div class="hint">Saved players:</div><div class="chips">
-        ${rosterChips.map((p) => `<button class="chip" data-action="add-roster" data-id="${p.id}">+ ${esc(p.name)} <span class="muted">${fmtIdx(p.index)}</span></button>`).join('')}
+        ${[...rosterChips].sort((a, b) => a.name.localeCompare(b.name)).map((p) => `<button class="chip" data-action="add-roster" data-id="${p.id}">+ ${esc(p.name)} <span class="muted">${fmtIdx(p.index)}</span></button>`).join('')}
       </div>` : ''}
       <div class="row">
         <button class="btn sm" data-action="add-player" ${d.players.length >= MAX_PLAYERS ? 'disabled' : ''}>${ic('plus')} New player</button>
@@ -437,16 +457,22 @@ function startRound() {
 
   if (state.round && !confirm('Replace the round in progress? It will be discarded.')) return;
 
-  const players = d.players.map((p) => ({ id: p.id, name: p.name.trim(), index: num(p.index) }));
+  // A blank index plays as scratch but stays blank, so it doesn't overwrite the shared directory.
+  const players = d.players.map((p) => ({ id: p.id, name: p.name.trim(), index: p.index === '' || p.index == null ? '' : num(p.index) }));
   const holeIdxs = d.holesMode === 'front' ? [...Array(9).keys()]
     : d.holesMode === 'back' ? [...Array(9).keys()].map((i) => i + 9)
     : [...Array(18).keys()];
 
-  // remember players for next time
+  // remember players for next time (new players get a readable id like "nick-harris")
   players.forEach((p) => {
     const ex = state.roster.find((x) => x.id === p.id) || state.roster.find((x) => x.name.toLowerCase() === p.name.toLowerCase());
-    if (ex) { ex.name = p.name; ex.index = p.index; p.id = ex.id; }
-    else state.roster.push({ ...p });
+    if (ex) {
+      if (ex.index !== p.index || ex.name !== p.name) ex.dirty = true;
+      ex.name = p.name; ex.index = p.index; p.id = ex.id;
+    } else {
+      p.id = uniquePlayerId(p.name);
+      state.roster.push({ ...p, dirty: true });
+    }
   });
 
   state.round = {
@@ -966,21 +992,280 @@ function saveCourse() {
   go(to);
 }
 
-/* ---------------- roster ---------------- */
+/* =========================================================================
+   Shared data: player directory + round log stored as CSV in the GitHub repo.
+   Reads come from raw.githubusercontent.com (public, no token).
+   Writes go through a repository_dispatch to a GitHub Action, which needs a
+   token that lives only on the scorekeeper's phone.
+   ========================================================================= */
+
+function uniquePlayerId(name) {
+  const base = slugify(name) || uid();
+  let id = base, n = 2;
+  while (state.roster.some((p) => p.id === id)) id = `${base}-${n++}`;
+  return id;
+}
+
+function seedKnownPlayers() {
+  if (state.seeded) return;
+  KNOWN_PLAYERS.forEach((name) => {
+    if (!state.roster.some((p) => p.name.toLowerCase() === name.toLowerCase())) {
+      state.roster.push({ id: slugify(name), name, index: '', shared: true });
+    }
+  });
+  state.seeded = true;
+  save();
+}
+
+function parseCsv(text) {
+  const rows = [];
+  let row = [], field = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) {
+      if (c === '"' && text[i + 1] === '"') { field += '"'; i++; } else if (c === '"') q = false; else field += c;
+    } else if (c === '"') q = true;
+    else if (c === ',') { row.push(field); field = ''; }
+    else if (c === '\n' || c === '\r') {
+      if (c === '\r' && text[i + 1] === '\n') i++;
+      row.push(field); rows.push(row); row = []; field = '';
+    } else field += c;
+  }
+  if (field !== '' || row.length) { row.push(field); rows.push(row); }
+  const [header, ...body] = rows.filter((r) => r.some((v) => v !== ''));
+  return header ? body.map((r) => Object.fromEntries(header.map((h, i) => [h, r[i] ?? '']))) : [];
+}
+
+// Re-render only when the user isn't typing, so the keyboard doesn't close on them.
+function softRender(views) {
+  if (views && !views.includes(ui.view)) return;
+  const a = document.activeElement;
+  if (a && app.contains(a) && /INPUT|SELECT|TEXTAREA/.test(a.tagName)) return;
+  render();
+}
+
+function mergeSharedPlayers(rows) {
+  rows.forEach((row) => {
+    if (!row.name) return;
+    let p = state.roster.find((x) => x.id === row.id) || state.roster.find((x) => x.name.toLowerCase() === row.name.toLowerCase());
+    const index = row.index === '' ? '' : num(row.index);
+    if (!p) {
+      state.roster.push({ id: row.id || uniquePlayerId(row.name), name: row.name, index, shared: true });
+      return;
+    }
+    if (row.id && p.id !== row.id && !state.roster.some((x) => x.id === row.id)) p.id = row.id;
+    p.shared = true;
+    if (!p.dirty) { p.name = row.name; if (index !== '') p.index = index; }
+  });
+}
+
+async function pullShared() {
+  try {
+    const get = async (name) => {
+      const res = await fetch(`${SHARED_BASE}${name}.csv?t=${Math.floor(Date.now() / 60000)}`);
+      return res.ok ? parseCsv(await res.text()) : null;
+    };
+    const [players, results] = await Promise.all([get('players'), get('results')]);
+    if (players) mergeSharedPlayers(players);
+    if (results) state.shared.results = results;
+    if (players || results) { state.shared.pulledAt = new Date().toISOString(); save(); }
+    softRender(['players', 'setup', 'home', 'sync']);
+  } catch { /* offline: keep what we have */ }
+}
+
+async function ghDispatch(type, payload) {
+  let res;
+  try {
+    res = await fetch(`https://api.github.com/repos/${REPO}/dispatches`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${state.sync.token}`,
+        Accept: 'application/vnd.github+json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ event_type: type, client_payload: payload }),
+    });
+  } catch { throw new Error('No connection. It will send when you’re back online.'); }
+  if (res.status === 204) return;
+  if ([401, 403, 404].includes(res.status)) throw new Error('GitHub rejected the token. Check it on the Shared data screen.');
+  throw new Error(`GitHub returned an error (${res.status}). It will retry.`);
+}
+
+function enqueue(job) {
+  state.sync.pending = state.sync.pending.filter((j) => j.key !== job.key);
+  state.sync.pending.push(job);
+  save();
+  flushQueue();
+}
+
+let flushing = false;
+async function flushQueue() {
+  if (flushing || !state.sync.token || !state.sync.pending.length) return;
+  flushing = true;
+  try {
+    while (state.sync.pending.length) {
+      const job = state.sync.pending[0];
+      try {
+        await ghDispatch(job.type, job.payload);
+      } catch (e) {
+        state.sync.lastError = e.message;
+        save();
+        break;
+      }
+      state.sync.pending.shift();
+      state.sync.lastError = '';
+      jobDone(job);
+      save();
+    }
+  } finally {
+    flushing = false;
+    softRender(['sync', 'players', 'hist', 'history', 'home']);
+  }
+}
+
+function jobDone(job) {
+  const ids = job.type === 'save-round' ? job.payload.round.players.map((p) => p.id) : job.payload.players.map((p) => p.id);
+  state.roster.forEach((p) => { if (ids.includes(p.id)) { p.dirty = false; p.shared = true; } });
+  if (job.type === 'save-round') {
+    const r = state.history.find((x) => x.id === job.payload.round.id);
+    if (r) r.syncedAt = new Date().toISOString();
+  }
+}
+
+function buildRoundPayload(r) {
+  const C = computeRound(r);
+  const date = localDate(r.date);
+  const players = r.order.map((id) => {
+    const p = r.players.find((x) => x.id === id);
+    const w = C.wolfRec[id];
+    return {
+      id, name: p.name, index: p.index, course_handicap: C.hc[id].ch, strokes: C.hc[id].strokes,
+      holes_played: C.thru[id], gross: C.gross[id], net: C.net[id], points: C.totals[id],
+      money: Math.round(C.money[id] * 100) / 100, wolf_w: w.w, wolf_l: w.l, wolf_t: w.t,
+    };
+  });
+  const holes = C.holes.filter((h) => r.order.some((id) => h.gross[id] != null)).map((h) => ({
+    hole: h.num, par: h.par, si: h.si, wolf_call: h.decision ? h.decision.type : '',
+    scores: r.order.filter((id) => h.gross[id] != null).map((id) => ({
+      player_id: id, gross: h.gross[id], strokes: h.strokes[id], net: h.net[id], points: h.pts[id] || 0,
+      role: id === h.wolf ? 'wolf' : h.wolfTeam ? (h.wolfTeam.includes(id) ? 'partner' : 'opponent') : '',
+    })),
+  }));
+  return {
+    summary: `${r.course.name} ${date}`,
+    round: {
+      id: r.id, date, course: r.course.name, tee: r.course.tee.name, rating: r.course.tee.rating, slope: r.course.tee.slope,
+      holes_played: C.holes.filter((h) => h.complete).length, dollars_per_point: num(C.S.dollarsPerPoint), players, holes,
+    },
+  };
+}
+
+function queueRound(r) {
+  enqueue({ key: 'round:' + r.id, type: 'save-round', payload: buildRoundPayload(r) });
+}
+
+function playerStats(p) {
+  const rows = state.shared.results.filter((x) => x.player_id === p.id || x.player.toLowerCase() === p.name.toLowerCase());
+  if (!rows.length) return '';
+  const money = rows.reduce((a, x) => a + num(x.money), 0);
+  const last = rows.map((x) => x.date).sort().pop();
+  return `${plural(rows.length, 'round')} · <span class="${money > 0.004 ? 'money-pos' : money < -0.004 ? 'money-neg' : ''}">${fmtMoney(money)}</span> · last ${esc(last)}`;
+}
+
+function syncStatusLine() {
+  if (!state.sync.token) return `<a href="#sync">Set up shared data</a> to save rounds and handicaps for the whole group.`;
+  const n = state.sync.pending.length;
+  if (n) return `${plural(n, 'upload')} waiting${state.sync.lastError ? ` · ${esc(state.sync.lastError)}` : ''} · <a href="#sync">Details</a>`;
+  return `Shared data connected · <a href="#sync">Details</a>`;
+}
+
+/* ---------------- player directory ---------------- */
 function renderRoster() {
-  const items = state.roster.map((p) => `
-    <div class="list-item">
-      <div class="grow"><input type="text" value="${esc(p.name)}" data-roster="${p.id}:name" aria-label="Name"></div>
-      <div style="width:84px"><input type="number" inputmode="decimal" step="0.1" value="${esc(p.index)}" data-roster="${p.id}:index" aria-label="Handicap index"></div>
-      <button class="btn icon ghost" data-action="delete-roster" data-id="${p.id}" aria-label="Delete">${ic('x')}</button>
-    </div>`).join('');
-  return `${backBar('Players')}
+  const list = [...state.roster].sort((a, b) => a.name.localeCompare(b.name));
+  const items = list.map((p) => {
+    const stats = playerStats(p);
+    return `
+    <div class="list-item dir-row">
+      <div class="grow">
+        <input type="text" value="${esc(p.name)}" data-roster="${p.id}:name" aria-label="Name">
+        <div class="sub">${stats || (p.shared ? 'No shared rounds yet' : 'On this phone only')}${p.dirty ? ' · <b>not saved to group</b>' : ''}</div>
+      </div>
+      <div class="idx-col"><input type="number" inputmode="decimal" step="0.1" placeholder="—" value="${esc(p.index)}" data-roster="${p.id}:index" aria-label="Handicap index for ${esc(p.name)}"></div>
+      ${p.shared ? '<span style="width:46px"></span>' : `<button class="btn icon ghost" data-action="delete-roster" data-id="${p.id}" aria-label="Delete">${ic('x')}</button>`}
+    </div>`;
+  }).join('');
+  const dirty = state.roster.filter((p) => p.dirty).length;
+  const pulled = state.shared.pulledAt ? `Directory updated ${new Date(state.shared.pulledAt).toLocaleString()}` : '';
+  return `${backBar('Players', 'home', `<button class="btn sm" data-action="refresh-shared" aria-label="Refresh">${ic('refresh')} Refresh</button>`)}
+    <div class="notice">${syncStatusLine()}</div>
     <section class="card">
-      ${items ? `<div class="row hint"><span class="spacer">Name</span><span style="width:130px">Index</span></div>${items}`
-        : '<p class="hint">Players are saved automatically when you start a round.</p>'}
+      <div class="row hint"><span class="spacer">Name</span><span style="width:126px">Index</span></div>
+      ${items || '<p class="hint">No players yet.</p>'}
     </section>
+    ${dirty ? (state.sync.token
+      ? `<button class="btn primary big block" data-action="push-players">${ic('share')} Save ${plural(dirty, 'change')} to group</button>`
+      : `<a class="btn primary block" href="#sync">${ic('share')} Set up sharing to save ${plural(dirty, 'change')}</a>`) : ''}
     <button class="btn block" data-action="add-roster-new">${ic('plus')} Add player</button>
-    <p class="hint">Update handicap indexes here as they change; they’re pulled in when you set up a round.</p>`;
+    <p class="hint">Handicap indexes are pulled in when you set up a round. ${pulled}</p>`;
+}
+
+/* ---------------- shared data setup ---------------- */
+function renderSync() {
+  const s = state.sync;
+  const n = s.pending.length;
+  return `${backBar('Shared data')}
+    <section class="card">
+      <h3>${s.token ? `${ic('check')} Connected` : 'Not set up'}</h3>
+      <p>Finished rounds and handicap changes are saved to CSV files in
+        <a href="https://github.com/${REPO}/tree/main/data" target="_blank" rel="noopener">github.com/${REPO}/data</a>
+        by a GitHub Action. Everyone's app loads the player directory from there.</p>
+      <p class="hint">Only phones with a token can save. One scorekeeper's phone is enough.</p>
+      ${n ? `<div class="notice">${plural(n, 'upload')} waiting.${s.lastError ? ` ${esc(s.lastError)}` : ''}</div>
+        <button class="btn block" data-action="flush">${ic('share')} Send now</button>` : ''}
+    </section>
+    <section class="card">
+      <h3>GitHub token</h3>
+      <label class="f"><span>Fine-grained personal access token</span>
+        <input type="password" id="token-input" placeholder="github_pat_…" value="${esc(s.token)}" autocomplete="off"></label>
+      <div class="row wrap">
+        <button class="btn primary" data-action="save-token">${ic('check')} Save &amp; test</button>
+        ${s.token ? `<button class="btn danger" data-action="clear-token">Disconnect</button>` : ''}
+      </div>
+      <p id="token-msg" class="hint"></p>
+      <details style="margin-top:8px"><summary>How to make a token</summary>
+        <ol class="hint" style="padding-left:18px">
+          <li>On GitHub, open <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">Settings → Developer settings → Fine-grained tokens → Generate new token</a>.</li>
+          <li>Name it “Wolf app” and pick an expiration (up to a year).</li>
+          <li>Repository access: <b>Only select repositories</b> → <b>${REPO.split('/')[1]}</b>.</li>
+          <li>Permissions → Repository → <b>Contents: Read and write</b>.</li>
+          <li>Generate, copy it, paste it above and tap Save &amp; test.</li>
+        </ol>
+        <p class="hint">The token is stored only on this phone. It can only change this one repo.</p>
+      </details>
+    </section>`;
+}
+
+async function saveToken() {
+  const input = document.getElementById('token-input');
+  const msg = document.getElementById('token-msg');
+  const token = input.value.trim();
+  if (!token) { msg.textContent = 'Paste a token first.'; return; }
+  msg.innerHTML = '<span class="spinner"></span>&nbsp; Checking with GitHub…';
+  try {
+    const res = await fetch(`https://api.github.com/repos/${REPO}`, {
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' },
+    });
+    if (!res.ok) throw new Error(res.status === 401 ? 'That token isn’t valid.' : `GitHub said ${res.status}. Check the repository access.`);
+    const repo = await res.json();
+    if (repo.permissions && !repo.permissions.push) throw new Error('The token can read the repo but not write to it. Give it Contents: Read and write.');
+    state.sync.token = token;
+    state.sync.lastError = '';
+    save();
+    render();
+    flushQueue();
+  } catch (e) {
+    msg.textContent = e.message === 'Failed to fetch' ? 'No connection.' : e.message;
+  }
 }
 
 /* ---------------- history ---------------- */
@@ -1006,7 +1291,15 @@ function renderHistoryDetail() {
   const r = state.history.find((x) => x.id === ui.arg);
   if (!r) return `${backBar('Round', 'history')}<p class="hint">Round not found.</p>`;
   const C = computeRound(r);
-  return `${backBar(new Date(r.date).toLocaleDateString(), 'history', `<button class="btn sm" data-action="share" data-id="${r.id}">Share</button>`)}
+  const pending = state.sync.pending.some((j) => j.key === 'round:' + r.id);
+  const status = r.syncedAt
+    ? `${ic('check')} Saved to the group log ${new Date(r.syncedAt).toLocaleString()}`
+    : pending
+      ? (state.sync.token ? `Waiting to upload${state.sync.lastError ? `: ${esc(state.sync.lastError)}` : '…'}` : 'Will upload once <a href="#sync">shared data</a> is set up.')
+      : 'Not saved to the group log.';
+  return `${backBar(new Date(r.date).toLocaleDateString(), 'history', `<button class="btn sm" data-action="share" data-id="${r.id}">${ic('share')} Share</button>`)}
+    <div class="notice row wrap"><span class="spacer">${status}</span>
+      ${state.sync.token && !pending ? `<button class="btn sm" data-action="resend-round" data-id="${r.id}">${r.syncedAt ? 'Re-send' : 'Upload'}</button>` : ''}</div>
     ${boardHtml(r, C)}
     <section class="card"><h3>Scorecard</h3>${cardTable(r, C, false)}</section>
     <button class="btn danger block" data-action="delete-history" data-id="${r.id}">Delete this round</button>`;
@@ -1141,6 +1434,7 @@ const actions = {
     state.history.unshift(r);
     state.round = null;
     save();
+    queueRound(r); // uploads now if sharing is set up, or later once it is
     go('hist/' + r.id);
   },
   'abandon-round': () => {
@@ -1175,13 +1469,37 @@ const actions = {
   },
 
   'delete-roster': (d) => {
-    if (!confirm('Remove this player from saved players?')) return;
+    if (!confirm('Remove this player from this phone?')) return;
     state.roster = state.roster.filter((p) => p.id !== d.id); save(); render();
   },
   'add-roster-new': () => {
-    state.roster.push({ id: uid(), name: 'New player', index: 0 }); save(); render();
+    state.roster.push({ id: uniquePlayerId('new-player'), name: 'New player', index: '', dirty: true }); save(); render();
     const inputs = app.querySelectorAll('[data-roster$=":name"]');
     if (inputs.length) { const el = inputs[inputs.length - 1]; el.focus(); el.select(); }
+  },
+  'refresh-shared': () => pullShared(),
+  'push-players': () => {
+    const dirty = state.roster.filter((p) => p.dirty && p.name.trim());
+    if (!dirty.length) return;
+    // Players added on this phone get an id from their name, e.g. "nick-harris".
+    dirty.forEach((p) => {
+      if (!p.shared && /^new-player/.test(p.id)) { p.id = ''; p.id = uniquePlayerId(p.name); }
+    });
+    enqueue({
+      key: 'players', type: 'update-players',
+      payload: { summary: `${plural(dirty.length, 'player')}`, players: dirty.map((p) => ({ id: p.id, name: p.name.trim(), index: p.index })) },
+    });
+    render();
+  },
+  'save-token': () => saveToken(),
+  'clear-token': () => {
+    if (!confirm('Disconnect shared data on this phone? Waiting uploads stay queued.')) return;
+    state.sync.token = ''; save(); render();
+  },
+  flush: () => flushQueue(),
+  'resend-round': (d) => {
+    const r = state.history.find((x) => x.id === d.id);
+    if (r) { queueRound(r); render(); }
   },
   'delete-history': (d) => {
     if (!confirm('Delete this round from history?')) return;
@@ -1239,7 +1557,7 @@ function onField(el, committed) {
   if (ds.roster) {
     const [id, f] = ds.roster.split(':');
     const p = state.roster.find((x) => x.id === id);
-    if (p) { p[f] = f === 'index' ? num(val) : val; save(); }
+    if (p) { p[f] = f === 'index' ? (val === '' ? '' : num(val)) : val; p.dirty = true; save(); }
     return;
   }
   if (ds.wolfOverride != null && committed) {
@@ -1260,7 +1578,11 @@ document.addEventListener('input', (e) => onField(e.target, false));
 document.addEventListener('change', (e) => onField(e.target, true));
 
 /* ---------------- boot ---------------- */
+seedKnownPlayers();
 route();
+pullShared();
+flushQueue();
+window.addEventListener('online', flushQueue);
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
   navigator.serviceWorker.register('sw.js').catch(() => {});
 }

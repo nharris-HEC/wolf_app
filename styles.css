@@ -332,3 +332,9 @@ button.list-item { width: 100%; background: none; border: 0; border-bottom: 1px 
 .tabs a .i { width: 24px; height: 24px; }
 .tabs a.on { color: var(--navy-800); }
 .tabs a.on .i { stroke-width: 2.4; }
+
+/* ---------- player directory ---------- */
+.dir-row { align-items: flex-start; }
+.dir-row .sub { margin-top: 4px; }
+.dir-row .idx-col { width: 80px; flex: none; }
+.notice a { color: var(--navy-700); font-weight: 600; }

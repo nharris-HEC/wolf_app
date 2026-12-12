@@ -44,6 +44,27 @@ Open the URL on your phone. On iPhone, tap **Share → Add to Home Screen** in S
 
 At the end, every player settles the points difference with every other player at the $/point rate. All of these values can be changed per round under **Game settings**.
 
+## Shared data (player directory and round log)
+The group's players, handicap indexes and results live as CSV files in [`data/`](data/):
+
+| File | One row per |
+|---|---|
+| `players.csv` | player: the shared directory and current handicap index |
+| `rounds.csv` | round: date, course, tees, players, $/point |
+| `results.csv` | player per round: gross, net, points, $ won or lost, wolf record |
+| `holes.csv` | player per hole: gross, strokes, net, role, wolf's call, points |
+
+Every copy of the app reads `players.csv` and `results.csv` from GitHub, so everyone sees the same directory. Writing goes through the **Save Wolf data** GitHub Action (`.github/workflows/save-data.yml`). When the scorekeeper finishes a round or saves handicap changes, the app sends a `repository_dispatch` event and the Action updates the CSVs and commits them. Saving the same round again replaces its rows.
+
+**To let a phone save data:** in the app, open **Players → Set up shared data** (or the link on the home screen) and paste a fine-grained token:
+1. On GitHub: **Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**.
+2. Repository access: **Only select repositories → wolf_app**.
+3. Permissions: **Contents → Read and write**.
+
+The token is stored only on that phone, never in the site's code. Rounds finished without a connection queue up and send automatically later.
+
+The repo is public, so these CSV files are too: names, handicaps and results are visible to anyone who looks.
+
 ## Credits
 - Course data © OpenStreetMap contributors (ODbL 1.0) via [OpenGolfAPI](https://opengolfapi.org/attribution). The app shows this attribution wherever imported data appears.
 - Fonts: Barlow Condensed and Inter, both under the SIL Open Font License (see `fonts/OFL.txt`).
