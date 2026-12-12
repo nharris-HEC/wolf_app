@@ -2160,5 +2160,18 @@ document.addEventListener('visibilitychange', () => {
 // Retry anything waiting to send every 15 seconds.
 setInterval(() => { if (state.sync.pending.length && navigator.onLine) flushQueue(); }, 15000);
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
-  navigator.serviceWorker.register('sw.js').catch(() => {});
+  const hadWorker = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => {
+    // Look for a new version whenever the app comes back to the foreground.
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
+  }).catch(() => {});
+  // A new version took over: reload once to show it (not mid-typing).
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadWorker || reloading) return;
+    const a = document.activeElement;
+    if (a && /INPUT|SELECT|TEXTAREA/.test(a.tagName)) return;
+    reloading = true;
+    location.reload();
+  });
 }
