@@ -349,3 +349,13 @@ code { font: .85em ui-monospace, Consolas, monospace; background: var(--grey-100
 .notice.warn { background: #fff4e5; border-color: #f3d19e; color: #7a4b00; }
 .group-code { font-family: 'Barlow Condensed', sans-serif; font-weight: 800; font-size: 3rem; letter-spacing: .18em; color: var(--navy-900, #0a1a33); margin: 4px 0 6px; padding-left: .18em; user-select: all; }
 .code-input { text-transform: uppercase; letter-spacing: .2em; font-weight: 700; font-size: 1.3rem; text-align: center; }
+.invite-link { font-size: .78rem; color: var(--grey-500); word-break: break-all; margin: 0 0 10px; user-select: all; }
+table.stats { width: 100%; border-collapse: collapse; font-size: .9rem; }
+table.stats th { text-align: left; font-size: .72rem; text-transform: uppercase; letter-spacing: .04em; color: var(--grey-500); padding: 6px 4px; border-bottom: 1px solid var(--grey-200); }
+table.stats td { text-align: left; padding: 8px 4px; border-bottom: 1px solid var(--grey-100); vertical-align: top; }
+table.stats tbody tr[data-action] { cursor: pointer; }
+table.stats td .sub, table.stats td.sub { font-size: .75rem; color: var(--grey-500); }
+.statgrid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.statgrid > div { background: var(--grey-50); border-radius: 12px; padding: 10px 6px; text-align: center; }
+.statgrid b { display: block; font-family: 'Barlow Condensed', sans-serif; font-size: 1.5rem; font-weight: 700; color: var(--navy-900); }
+.statgrid span { font-size: .72rem; color: var(--grey-500); text-transform: uppercase; letter-spacing: .04em; }

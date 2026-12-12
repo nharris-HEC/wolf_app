@@ -4,6 +4,8 @@ A mobile-friendly web app for scoring **Wolf**. It's plain HTML/CSS/JS with no b
 
 ## Features
 - **Find a course by GPS or name:** pulls the scorecard (tees with course rating and slope, plus par, stroke index and yardage for each hole) from [OpenGolfAPI](https://opengolfapi.org). It's free and needs no API key, but covers US courses only. You review the imported card before saving, and you can still enter any course by hand.
+- **Players and handicaps:** adding a player, renaming one or changing a handicap index saves to the group immediately (no save button). Each handicap change is kept in the player's handicap history. Players added during round setup are saved when the round starts.
+- **Stats:** the Stats screen ranks everyone by money won, with rounds, average net and wolf record. Tap a player for their record, handicap history and round-by-round scores (gross, net, points, $).
 - **Courses:** save courses with par, stroke index per hole, and rating/slope for each set of tees.
 - **Handicaps:** course handicap from index, slope and rating, with an allowance % and an option to play off the low handicap. Strokes go on holes by stroke index (9-hole rounds supported).
 - **Wolf rotation:** set the order or randomize it. Tee order is shown each hole. On leftover holes (17 and 18 with four players) the last-place player is the wolf, and you can override the wolf on any hole.
@@ -48,14 +50,14 @@ At the end, every player settles the points difference with every other player a
 No accounts or tokens. Group data is kept in a free Firebase Realtime Database.
 
 - **Organizer:** open **Group → Start a group**. The app makes a 6-letter code (e.g. `XA73EB`) and uploads that phone's player list as the group's directory. Tap **Invite** to text the code and a join link.
-- **Everyone else:** open the link, or go to **Group → Join a group** and type the code.
+- **Everyone else:** open the link, or go to **Group → Join a group** and type the code. A link copied or shared while a round is in progress joins the group *and* that round in one tap; a plain group link also drops you into the round if exactly one is in progress.
 - **Live rounds:** a round started by anyone in the group is shared automatically. Others see it under **Live rounds** on the home screen and tap **Join**. Any phone can enter calls and scores. Each score is saved to its own cell, so two people entering scores at once don't overwrite each other. Changes appear on the other phones within a second or two. Edits made without signal send when it returns.
 - **Courses:** saving a course (found by GPS/name or entered by hand) shares it with the whole group; courses saved before joining upload automatically. Delete from the Courses list or the course screen removes it for everyone.
 - **Finishing:** finishing on any phone saves the round to the group log, updates the players' handicaps and closes the round on the other phones.
 
 **Privacy:** anyone who has a group's code can read and change that group's data. Codes can't be listed or browsed, but there is no password beyond the code.
 
-Stored under `groups/<CODE>/`: `meta` (name), `players/<id>` (name, handicap index), `courses/<id>` (tees, ratings, par, stroke index, yardages), `results/<roundId>` (final scores, points and $ per player, hole by hole), `live/<date>_<roundId>` (rounds in progress).
+Stored under `groups/<CODE>/`: `meta` (name), `players/<id>` (name, handicap index, `history/<time>` of index changes), `courses/<id>` (tees, ratings, par, stroke index, yardages), `results/<roundId>` (final scores, points and $ per player, hole by hole), `live/<date>_<roundId>` (rounds in progress).
 
 ### One-time database setup (app owner)
 1. Go to <https://console.firebase.google.com>, **Create a project** (any name; Analytics off). The free Spark plan is enough.

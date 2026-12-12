@@ -273,6 +273,7 @@ function route() {
   ui.view = view; ui.arg = arg;
   render();
   if (changed) window.scrollTo(0, 0);
+  if (view === 'join') handleJoinLink();
 }
 window.addEventListener('hashchange', () => {
   const [view, arg] = (location.hash.slice(1) || 'home').split('/');
@@ -287,6 +288,7 @@ function render() {
     home: renderHome, setup: renderSetup, play: renderPlay, card: renderCardView,
     board: renderBoardView, menu: renderMenu, courses: renderCourses, course: renderCourseEdit, find: renderFind,
     players: renderRoster, history: renderHistory, hist: renderHistoryDetail, rules: renderRules, sync: renderSync, join: renderSync,
+    stats: renderStats, player: renderPlayer,
   };
   app.innerHTML = (views[ui.view] || renderHome)();
   // A flash message stays on its screen for a few seconds, even if it re-renders.
@@ -341,7 +343,9 @@ function renderHome() {
     <div class="grid2">
       <a class="btn tile" href="#courses">${ic('pin')}Courses</a>
       <a class="btn tile" href="#players">${ic('users')}Players</a>
+      <a class="btn tile" href="#stats">${ic('trophy')}Stats</a>
       <a class="btn tile" href="#history">${ic('clock')}History</a>
+      <a class="btn tile" href="#sync">${ic('link')}Group</a>
       <a class="btn tile" href="#rules">${ic('book')}How to play</a>
     </div>
     <p class="hint" style="text-align:center;margin-top:18px">${syncStatusLine()}</p>
@@ -506,6 +510,8 @@ function startRound() {
   state.lastSettings = clone(d.settings);
   ui.draft = null;
   save();
+  // New players and changed handicaps go to the group now, not just at the end.
+  savePlayers(state.roster.filter((p) => p.dirty && state.round.players.some((x) => x.id === p.id)));
   startLive(state.round); // share it live if this phone is in a group
   go('play');
 }
@@ -727,7 +733,8 @@ function renderMenu() {
       <h3>${esc(r.course.name)} <small>· ${esc(r.course.tee.name)} ${r.course.tee.rating}/${r.course.tee.slope}</small></h3>
       <p class="hint">Started ${new Date(r.date).toLocaleString()}</p>
       <p class="hint">Wolf order: ${r.order.map((id) => esc(pname(r, id))).join(' → ')}</p>
-      <p class="hint">${r.live ? `${ic('check')} Shared live: anyone in the group can join from their home screen and enter scores.` : unlocked() ? 'Not shared live.' : `<a href="#sync">Join or start a group</a> to let other phones join live.`}</p>
+      <p class="hint">${r.live ? `${ic('check')} Shared live: anyone in the group can join from their home screen and enter scores.</p>
+        <button class="btn block" data-action="share-code">${ic('share')} Invite someone to this round</button><p>` : unlocked() ? 'Not shared live.' : `<a href="#sync">Join or start a group</a> to let other phones join live.`}</p>
     </section>
     <section class="card"><details><summary>Game settings</summary>
       <p class="hint">Changes re-score the whole round instantly.</p>${settingsForm(withDefaults(r.settings), 'round')}</details></section>
@@ -1105,6 +1112,7 @@ function mergeSharedPlayers(rows) {
     }
     if (row.id && p.id !== row.id && !state.roster.some((x) => x.id === row.id)) p.id = row.id;
     p.shared = true;
+    p.sharedIndex = index;
     if (!p.dirty) { p.name = row.name; if (index !== '') p.index = index; }
   });
 }
@@ -1146,14 +1154,21 @@ async function pullShared() {
     const [meta, players, results, courses] = await Promise.all([fb(gpath('meta')), fb(gpath('players')), fb(gpath('results')), fb(gpath('courses'))]);
     if (!meta) { ui.groupGone = true; softRender(['sync', 'home', 'players']); return; }
     state.sync.name = meta.name || '';
-    mergeSharedPlayers(Object.entries(asObj(players)).map(([id, p]) => ({ id, ...p })));
+    const ps = Object.entries(asObj(players)).map(([id, p]) => ({ id, ...p }));
+    mergeSharedPlayers(ps);
+    // Handicap history, oldest first.
+    state.shared.hcp = Object.fromEntries(ps.map((p) => [p.id, Object.entries(asObj(p.history))
+      .map(([k, h]) => ({ at: num(h.at) || num(k), index: h.index })).sort((a, b) => a.at - b.at)]));
     mergeSharedCourses(asObj(courses));
-    state.shared.results = Object.values(asObj(results)).flatMap((r) => (r.players || []).map((p) => ({
-      round_id: r.id, date: r.date, player_id: p.id, player: p.name, money: p.money,
-    })));
+    // One row per player per saved round (the hole-by-hole detail stays in the database).
+    state.shared.results = Object.values(asObj(results)).flatMap((r) => asList(r.players).map((p) => ({
+      round_id: r.id, date: r.date, course: r.course, tee: r.tee, player_id: p.id, player: p.name, index: p.index,
+      gross: p.gross, net: p.net, holes_played: p.holes_played, points: p.points, money: p.money,
+      wolf_w: p.wolf_w, wolf_l: p.wolf_l, wolf_t: p.wolf_t,
+    }))).sort((a, b) => String(b.date).localeCompare(String(a.date)));
     state.shared.pulledAt = new Date().toISOString();
     save();
-    softRender(['players', 'setup', 'home', 'sync']);
+    softRender(['players', 'setup', 'home', 'sync', 'stats', 'player']);
   } catch { /* offline: keep what we have */ }
 }
 
@@ -1189,14 +1204,19 @@ async function flushQueue() {
     }
   } finally {
     flushing = false;
-    softRender(['sync', 'players', 'hist', 'history', 'home', ...ROUND_VIEWS]);
+    softRender(['sync', 'players', 'player', 'stats', 'hist', 'history', 'home', ...ROUND_VIEWS]);
   }
 }
 
 function jobDone(job) {
   if (job.op && liveMirror && liveMirror.key === job.live && liveMirror.doc) applyOp(liveMirror.doc.round || (liveMirror.doc.round = {}), job.op);
   if (!job.done) return;
-  if (job.done.players) state.roster.forEach((p) => { if (job.done.players.includes(p.id)) { p.dirty = false; p.shared = true; } });
+  if (job.done.players) state.roster.forEach((p) => {
+    if (!job.done.players.includes(p.id)) return;
+    p.shared = true;
+    if (job.done.indexes && p.id in job.done.indexes) p.sharedIndex = job.done.indexes[p.id];
+    if (!playerPending(p.id)) p.dirty = false;
+  });
   if (job.done.course) { const c = state.courses.find((x) => x.id === job.done.course); if (c) c.shared = true; }
   if (job.done.round) {
     const r = state.history.find((x) => x.id === job.done.round);
@@ -1209,11 +1229,37 @@ function newCode() {
   const b = crypto.getRandomValues(new Uint8Array(6));
   return Array.from(b, (x) => CODE_CHARS[x % CODE_CHARS.length]).join('');
 }
-const inviteLink = (code) => `${location.origin}${location.pathname}#join/${code}`;
+const inviteLink = (code, key) => `${location.origin}${location.pathname}#join/${code}${key ? '/' + key : ''}`;
 
+const myLiveKey = () => (state.round && state.round.live ? state.round.live.key : '');
+const inviteText = (code, key) => `Join our Wolf golf ${key ? 'round' : 'group'}: ${inviteLink(code, key)}\n(Group code ${code})`;
+
+// Field-level paths, so a player's handicap history underneath is never overwritten.
+// A changed handicap index also adds an entry to players/<id>/history.
 function rosterUpload(players) {
-  return Object.fromEntries(players.filter((p) => p.name.trim()).map((p) => [p.id, { name: p.name.trim(), index: p.index ?? '', updatedAt: TS }]));
+  const body = {};
+  const now = Date.now();
+  players.filter((p) => p.name.trim()).forEach((p) => {
+    body[`${p.id}/name`] = p.name.trim();
+    body[`${p.id}/index`] = p.index ?? '';
+    body[`${p.id}/updatedAt`] = TS;
+    if (p.index !== '' && p.index != null && p.index !== p.sharedIndex) body[`${p.id}/history/${now}`] = { index: p.index, at: TS };
+  });
+  return body;
 }
+const sentIndexes = (players) => Object.fromEntries(players.map((p) => [p.id, p.index ?? '']));
+
+// Save one player (new, renamed or new handicap) to the group right away.
+function savePlayer(p) {
+  if (!unlocked() || !p || !p.name.trim()) return;
+  enqueue({ key: 'player:' + p.id, method: 'PATCH', path: gpath('players'), body: rosterUpload([p]), done: { players: [p.id], indexes: sentIndexes([p]) } });
+}
+function savePlayers(ps) {
+  ps = ps.filter((p) => p.name.trim());
+  if (!unlocked() || !ps.length) return;
+  enqueue({ method: 'PATCH', path: gpath('players'), body: rosterUpload(ps), done: { players: ps.map((p) => p.id), indexes: sentIndexes(ps) } });
+}
+const playerPending = (id) => state.sync.pending.some((j) => j.done && j.done.players && j.done.players.includes(id));
 
 async function createGroup(form) {
   const msg = document.getElementById('group-msg');
@@ -1229,14 +1275,14 @@ async function createGroup(form) {
     // Start the directory with this phone's players.
     const players = state.roster.filter((p) => p.name.trim());
     if (players.length) await fb(`groups/${code}/players`, { method: 'PATCH', body: rosterUpload(players) });
-    players.forEach((p) => { p.dirty = false; p.shared = true; });
+    players.forEach((p) => { p.dirty = false; p.shared = true; p.sharedIndex = p.index; });
     joinedGroup(code, name || 'Wolf group', true);
   } catch (e) {
     msg.textContent = e.offline ? 'No connection. Try again when you have signal.' : e.message;
   }
 }
 
-async function joinGroup(code) {
+async function joinGroup(code, opts = {}) {
   const msg = document.getElementById('group-msg');
   code = normCode(code);
   if (code.length !== 6) { if (msg) msg.textContent = 'Codes are 6 letters and numbers.'; return; }
@@ -1245,10 +1291,10 @@ async function joinGroup(code) {
   try { meta = await fb(`groups/${code}/meta`); }
   catch (e) { if (msg) msg.textContent = e.offline ? 'No connection. Try again when you have signal.' : e.message; return; }
   if (!meta) { if (msg) msg.textContent = `No group with code ${code}. Check it and try again.`; return; }
-  joinedGroup(code, meta.name || '', false);
+  joinedGroup(code, meta.name || '', false, opts);
 }
 
-function joinedGroup(code, name, created) {
+function joinedGroup(code, name, created, opts = {}) {
   if (state.round && state.round.live) stopLive(state.round);
   state.sync.group = code;
   state.sync.name = name;
@@ -1259,8 +1305,32 @@ function joinedGroup(code, name, created) {
   ui.justCreated = created;
   save();
   ui.flash = created ? `Group created. Share code ${code} with the others.` : `Joined ${name || 'the group'}.`;
-  pullShared(); flushQueue(); refreshLiveList(true);
+  pullShared(); flushQueue();
+  if (opts.fromLink) { linkInto(opts.key); return; }
+  refreshLiveList(true);
   go('sync');
+}
+
+// Invite links: #join/<CODE> joins the group; #join/<CODE>/<round> also joins that live round.
+function handleJoinLink() {
+  const [, rawCode, key] = location.hash.slice(1).split('/');
+  const code = normCode(rawCode);
+  if (!fbReady() || code.length !== 6 || ui.joinHandled === location.hash) return;
+  ui.joinHandled = location.hash;
+  if (state.sync.group === code) { linkInto(key); return; }
+  if (state.sync.group && !confirm(`Switch from group ${state.sync.group} to ${code}?`)) { go('home'); return; }
+  joinGroup(code, { fromLink: true, key });
+}
+
+// After following a link: open the round it names, or the only round in progress.
+async function linkInto(key) {
+  if (!key) {
+    await refreshLiveList(true);
+    const list = ui.liveList || [];
+    if (list.length === 1 && !state.round) key = list[0].key;
+  }
+  if (key) await joinLive(key);
+  if (ui.view === 'join') go('home');
 }
 
 /* ---------- live rounds ----------
@@ -1428,6 +1498,7 @@ async function refreshLiveList(force) {
 }
 
 async function joinLive(key) {
+  if (state.round && state.round.live && state.round.live.key === key) { go('play'); return; } // already in it
   if (state.round && !confirm('Leave the round on this phone and join this one instead?')) return;
   let doc;
   try { doc = await fb(gpath(`live/${key}`)); } catch { alert('No connection. Try again when you have signal.'); return; }
@@ -1529,27 +1600,102 @@ function renderRoster() {
   const list = [...state.roster].sort((a, b) => a.name.localeCompare(b.name));
   const items = list.map((p) => {
     const stats = playerStats(p);
+    const sending = unlocked() && playerPending(p.id);
     return `
     <div class="list-item dir-row">
       <div class="grow">
         <input type="text" value="${esc(p.name)}" data-roster="${p.id}:name" aria-label="Name">
-        <div class="sub">${stats || (p.shared ? 'No group rounds yet' : 'On this phone only')}${p.dirty && unlocked() ? ' · <b>not saved to group</b>' : ''}</div>
+        <div class="sub">${stats || (p.shared ? 'No group rounds yet' : unlocked() ? 'Saving to group…' : 'On this phone only')}${sending && p.shared ? ' · saving…' : ''}</div>
       </div>
       <div class="idx-col"><input type="number" inputmode="decimal" step="0.1" placeholder="—" value="${esc(p.index)}" data-roster="${p.id}:index" aria-label="Handicap index for ${esc(p.name)}"></div>
-      ${p.shared ? '<span style="width:46px"></span>' : `<button class="btn icon ghost" data-action="delete-roster" data-id="${p.id}" aria-label="Delete">${ic('x')}</button>`}
+      <a class="btn icon ghost" href="#player/${esc(p.id)}" aria-label="${esc(p.name)} details">${ic('right')}</a>
     </div>`;
   }).join('');
-  const dirty = state.roster.filter((p) => p.dirty).length;
-  const pulled = state.shared.pulledAt ? `Directory updated ${new Date(state.shared.pulledAt).toLocaleString()}` : '';
+  const pulled = state.shared.pulledAt ? `Updated ${new Date(state.shared.pulledAt).toLocaleString()}.` : '';
   return `${backBar('Players', 'home', unlocked() ? `<button class="btn sm" data-action="refresh-shared" aria-label="Refresh">${ic('refresh')} Refresh</button>` : '')}
     <div class="notice">${syncStatusLine()}</div>
     <section class="card">
-      <div class="row hint"><span class="spacer">Name</span><span style="width:126px">Index</span></div>
+      <div class="row hint"><span class="spacer">Name</span><span style="width:126px">Index</span><span style="width:46px"></span></div>
       ${items || '<p class="hint">No players yet.</p>'}
     </section>
-    ${dirty && unlocked() ? `<button class="btn primary big block" data-action="push-players">${ic('share')} Save ${plural(dirty, 'change')} to group</button>` : ''}
     <button class="btn block" data-action="add-roster-new">${ic('plus')} Add player</button>
-    <p class="hint">Handicap indexes are pulled in when you set up a round. ${pulled}</p>`;
+    <p class="hint">${unlocked() ? 'New players, name changes and handicap updates save to the group as soon as you make them.' : 'Join a group to share players and handicaps.'} ${pulled}</p>`;
+}
+
+/* ---------------- stats ---------------- */
+function statsFor(rows) {
+  const full = rows.filter((x) => num(x.holes_played) >= 18 && x.gross != null);
+  const avg = (k) => (full.length ? (full.reduce((a, x) => a + num(x[k]), 0) / full.length).toFixed(1) : '—');
+  const sum = (k) => rows.reduce((a, x) => a + num(x[k]), 0);
+  return {
+    rounds: rows.length, money: sum('money'), points: sum('points'), avgGross: avg('gross'), avgNet: avg('net'),
+    w: sum('wolf_w'), l: sum('wolf_l'), t: sum('wolf_t'), best: full.length ? Math.min(...full.map((x) => num(x.gross))) : null,
+  };
+}
+const moneyCls = (v) => (v > 0.004 ? 'money-pos' : v < -0.004 ? 'money-neg' : '');
+const rowsFor = (p) => state.shared.results.filter((x) => x.player_id === p.id || String(x.player || '').toLowerCase() === p.name.toLowerCase());
+
+function renderStats() {
+  if (!unlocked()) {
+    return `${backBar('Stats')}<section class="card"><p>Stats come from the rounds saved to your group.</p>
+      <a class="btn primary block" href="#sync">Join or start a group</a></section>`;
+  }
+  const rows = state.roster.map((p) => ({ p, s: statsFor(rowsFor(p)) })).filter((x) => x.s.rounds)
+    .sort((a, b) => b.s.money - a.s.money || a.p.name.localeCompare(b.p.name));
+  const rounds = new Set(state.shared.results.map((x) => x.round_id)).size;
+  const recent = [...new Map(state.shared.results.map((x) => [x.round_id, x])).values()].slice(0, 10);
+  return `${backBar('Stats', 'home', `<button class="btn sm" data-action="refresh-shared" aria-label="Refresh">${ic('refresh')} Refresh</button>`)}
+    <section class="card">
+      <div class="eyebrow">${esc(state.sync.name || 'Group')} · ${plural(rounds, 'round')}</div>
+      ${rows.length ? `<table class="stats">
+        <thead><tr><th>Player</th><th>Rds</th><th>Avg net</th><th>Wolf</th><th>$</th></tr></thead>
+        <tbody>${rows.map(({ p, s }) => `<tr data-action="go" data-to="player/${esc(p.id)}">
+          <td><b>${esc(p.name)}</b><div class="sub">Index ${fmtIdx(p.index)}</div></td><td>${s.rounds}</td><td>${s.avgNet}</td>
+          <td>${s.w}-${s.l}${s.t ? '-' + s.t : ''}</td><td class="${moneyCls(s.money)}"><b>${fmtMoney(s.money)}</b></td></tr>`).join('')}</tbody>
+      </table><p class="hint">Averages use 18-hole rounds. Wolf is won-lost(-tied) on holes as wolf. Tap a player for details.</p>`
+      : '<p class="hint">No rounds saved yet. Finished rounds appear here for everyone in the group.</p>'}
+    </section>
+    ${recent.length ? `<section class="card"><h3>Recent rounds</h3>${recent.map((x) => {
+      const ps = state.shared.results.filter((y) => y.round_id === x.round_id).sort((a, b) => num(b.money) - num(a.money));
+      return `<div class="list-item"><div class="grow"><b>${esc(x.course)}</b><div class="sub">${esc(x.date)} · ${ps.map((y) => `${esc(y.player)} <span class="${moneyCls(num(y.money))}">${fmtMoney(num(y.money))}</span>`).join(', ')}</div></div></div>`;
+    }).join('')}</section>` : ''}`;
+}
+
+function renderPlayer() {
+  const p = state.roster.find((x) => x.id === ui.arg);
+  if (!p) return `${backBar('Player', 'players')}<p class="hint">Player not found.</p>`;
+  const rows = rowsFor(p);
+  const s = statsFor(rows);
+  const hist = (state.shared.hcp && state.shared.hcp[p.id]) || [];
+  const sending = unlocked() && playerPending(p.id);
+  return `${backBar(p.name, 'players')}
+    <section class="card">
+      <label class="f"><span>Name</span><input type="text" value="${esc(p.name)}" data-roster="${p.id}:name"></label>
+      <label class="f"><span>Handicap index</span><input type="number" inputmode="decimal" step="0.1" placeholder="—" value="${esc(p.index)}" data-roster="${p.id}:index"></label>
+      <p class="hint">${!unlocked() ? 'Saved on this phone. Join a group to share it.' : sending ? 'Saving to the group…' : p.shared ? `${ic('check')} Saved to the group.` : 'Saving to the group…'}</p>
+    </section>
+    ${s.rounds ? `<section class="card"><h3>Record</h3>
+      <div class="statgrid">
+        <div><b class="${moneyCls(s.money)}">${fmtMoney(s.money)}</b><span>Won/lost</span></div>
+        <div><b>${s.rounds}</b><span>Rounds</span></div>
+        <div><b>${s.points}</b><span>Points</span></div>
+        <div><b>${s.avgGross}</b><span>Avg gross</span></div>
+        <div><b>${s.avgNet}</b><span>Avg net</span></div>
+        <div><b>${s.w}-${s.l}${s.t ? '-' + s.t : ''}</b><span>As wolf</span></div>
+      </div></section>` : ''}
+    ${hist.length ? `<section class="card"><h3>Handicap history</h3>
+      ${hist.slice(-12).reverse().map((h, i, a) => {
+        const prev = a[i + 1];
+        const d = prev && h.index !== '' && prev.index !== '' ? num(h.index) - num(prev.index) : 0;
+        return `<div class="list-item"><div class="grow">${new Date(h.at).toLocaleDateString()}</div>
+          <b>${fmtIdx(h.index)}</b>${d ? `<span class="sub" style="width:44px;text-align:right">${d > 0 ? '▲' : '▼'} ${Math.abs(d).toFixed(1)}</span>` : '<span style="width:44px"></span>'}</div>`;
+      }).join('')}</section>` : ''}
+    ${rows.length ? `<section class="card"><h3>Rounds</h3>
+      <table class="stats"><thead><tr><th>Date</th><th>Course</th><th>Gross</th><th>Net</th><th>Pts</th><th>$</th></tr></thead>
+      <tbody>${rows.slice(0, 30).map((x) => `<tr><td>${esc(String(x.date).slice(5))}</td><td>${esc(x.course)}${num(x.holes_played) < 18 ? ` <span class="sub">(${x.holes_played})</span>` : ''}</td>
+        <td>${x.gross ?? '—'}</td><td>${x.net ?? '—'}</td><td>${x.points ?? 0}</td><td class="${moneyCls(num(x.money))}">${fmtMoney(num(x.money))}</td></tr>`).join('')}</tbody></table>
+    </section>` : `<p class="hint">${unlocked() ? 'No group rounds yet.' : ''}</p>`}
+    ${p.shared ? '' : `<button class="btn danger block" data-action="delete-roster" data-id="${p.id}">Remove from this phone</button>`}`;
 }
 
 /* ---------------- group screen ---------------- */
@@ -1566,10 +1712,11 @@ function renderSync() {
       <section class="card center">
         <div class="eyebrow">${esc(state.sync.name || 'Your group')}</div>
         <div class="group-code">${esc(code)}</div>
-        <p class="hint">Anyone with this code can join, see scores and enter them.</p>
+        <p class="hint">Anyone with the link or code can join, see scores and enter them.</p>
+        <p class="invite-link">${esc(inviteLink(code, myLiveKey()))}</p>
         <div class="row wrap" style="justify-content:center">
           <button class="btn primary" data-action="share-code">${ic('share')} Invite</button>
-          <button class="btn" data-action="copy-code">${ic('card')} Copy code</button>
+          <button class="btn" data-action="copy-code">${ic('card')} Copy link</button>
         </div>
       </section>
       ${ui.groupGone ? '<div class="notice warn">This group no longer exists on the server. Leave it and start or join another.</div>' : ''}
@@ -1795,14 +1942,15 @@ const actions = {
   },
   'share-code': async () => {
     const code = state.sync.group;
-    const text = `Join our Wolf golf group: code ${code}\n${inviteLink(code)}`;
+    const text = inviteText(code, myLiveKey());
     try {
       if (navigator.share) { await navigator.share({ title: 'Wolf group', text }); return; }
       await navigator.clipboard.writeText(text); alert('Invite copied.');
     } catch (e) { if (!e || e.name !== 'AbortError') prompt('Copy the invite:', text); }
   },
   'copy-code': async () => {
-    try { await navigator.clipboard.writeText(state.sync.group); alert('Code copied.'); } catch { prompt('Copy the code:', state.sync.group); }
+    const link = inviteLink(state.sync.group, myLiveKey());
+    try { await navigator.clipboard.writeText(link); alert('Link copied. Anyone who opens it joins the group' + (myLiveKey() ? ' and this round.' : '.')); } catch { prompt('Copy the link:', link); }
   },
   share: async (d) => {
     const r = d.id ? state.history.find((x) => x.id === d.id) : state.round;
@@ -1829,25 +1977,18 @@ const actions = {
 
   'delete-roster': (d) => {
     if (!confirm('Remove this player from this phone?')) return;
-    state.roster = state.roster.filter((p) => p.id !== d.id); save(); render();
+    state.roster = state.roster.filter((p) => p.id !== d.id); save(); go('players');
   },
   'add-roster-new': () => {
-    state.roster.push({ id: uniquePlayerId('new-player'), name: 'New player', index: '', dirty: true }); save(); render();
-    const inputs = app.querySelectorAll('[data-roster$=":name"]');
-    if (inputs.length) { const el = inputs[inputs.length - 1]; el.focus(); el.select(); }
+    const name = (prompt('Name of the new player') || '').trim();
+    if (!name) return;
+    if (state.roster.some((p) => p.name.toLowerCase() === name.toLowerCase())) { alert(`${name} is already in the list.`); return; }
+    const p = { id: uniquePlayerId(name), name, index: '', dirty: true };
+    state.roster.push(p); save();
+    savePlayer(p);
+    go('player/' + p.id);
   },
   'refresh-shared': () => pullShared(),
-  'push-players': () => {
-    if (!unlocked()) return;
-    const dirty = state.roster.filter((p) => p.dirty && p.name.trim());
-    if (!dirty.length) return;
-    // Players added on this phone get an id from their name, e.g. "nick-harris".
-    dirty.forEach((p) => {
-      if (!p.shared && /^new-player/.test(p.id)) { p.id = ''; p.id = uniquePlayerId(p.name); }
-    });
-    enqueue({ method: 'PATCH', path: gpath('players'), body: rosterUpload(dirty), done: { players: dirty.map((p) => p.id) } });
-    render();
-  },
   flush: () => flushQueue(),
   'resend-round': (d) => {
     const r = state.history.find((x) => x.id === d.id);
@@ -1913,7 +2054,11 @@ function onField(el, committed) {
   if (ds.roster) {
     const [id, f] = ds.roster.split(':');
     const p = state.roster.find((x) => x.id === id);
-    if (p) { p[f] = f === 'index' ? (val === '' ? '' : num(val)) : val; p.dirty = true; save(); }
+    if (p) {
+      p[f] = f === 'index' ? (val === '' ? '' : num(val)) : val;
+      p.dirty = true; save();
+      if (committed) { savePlayer(p); softRender(['player']); } // straight to the group
+    }
     return;
   }
   if (ds.wolfOverride != null && committed) {
