@@ -345,7 +345,7 @@ function renderHome() {
     <header class="hero">
       <img class="emblem" src="img/wolf.png" alt="Wolf logo">
       <h1>WOLF</h1>
-      <p>Golf betting game</p>
+      <p>Golf Betting Game</p>
     </header>
     ${resume}
     ${liveListCard()}
