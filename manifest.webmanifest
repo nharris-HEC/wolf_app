@@ -1,0 +1,13 @@
+{
+  "name": "Wolf · Golf Betting Game",
+  "short_name": "Wolf",
+  "description": "Score the Wolf golf betting game with handicaps, courses and settle-up.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0a1a33",
+  "theme_color": "#0f2547",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}
