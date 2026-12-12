@@ -41,7 +41,7 @@ Open the URL on your phone. On iPhone, tap **Share → Add to Home Screen** in S
 | Wolf + Partner Win | 2 each |
 | Opponents Beat Wolf Team | 3 each |
 | Lone Wolf Wins | 4 |
-| Lone Wolf Loses | 0 |
+| Lone Wolf Loses | 1 to each opponent |
 | Blind Wolf Wins | 4 |
 | Blind Wolf Loses | 0 |
 

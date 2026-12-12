@@ -14,7 +14,7 @@ const DEFAULT_SETTINGS = {
     teamWin: 2,   // wolf + partner win: each gets
     oppWin: 3,    // opponents beat wolf + partner: each gets
     loneWin: 4,   // lone wolf wins: wolf gets
-    loneLoss: 0,  // lone wolf loses: each opponent gets
+    loneLoss: 1,  // lone wolf loses: each opponent gets
     blindWin: 4,  // blind wolf wins: wolf gets
     blindLoss: 0, // blind wolf loses: each opponent gets
   },
@@ -82,7 +82,7 @@ function withDefaults(s) {
 /* ---------------- state ---------------- */
 function loadState() {
   const base = {
-    courses: [], roster: [], round: null, history: [], lastSettings: null, settingsV: 2,
+    courses: [], roster: [], round: null, history: [], lastSettings: null, settingsV: 3,
     sync: { group: '', name: '', pending: [], lastError: '' },
     shared: { results: [], pulledAt: null },
   };
@@ -90,8 +90,8 @@ function loadState() {
     const saved = JSON.parse(localStorage.getItem(STORE_KEY));
     if (!saved) return base;
     const s = { ...base, ...saved };
-    // v2 defaults (Dec 2026): reset remembered settings once so new rounds use them.
-    if ((saved.settingsV || 1) < 2) { s.lastSettings = null; s.settingsV = 2; }
+    // New defaults (Dec 2026): reset remembered settings once so new rounds use them.
+    if ((saved.settingsV || 1) < 3) { s.lastSettings = null; s.settingsV = 3; }
     // Drop leftovers from the old GitHub-based sharing.
     s.sync = { ...base.sync, ...s.sync, pending: (s.sync.pending || []).filter((j) => j.path) };
     delete s.sync.token; delete s.sync.repo;
