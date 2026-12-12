@@ -28,6 +28,8 @@ const DEFAULT_SETTINGS = {
 // Group sharing: a Firebase Realtime Database (free plan). Paste its URL here,
 // e.g. https://wolf-golf-default-rtdb.firebaseio.com (no trailing slash). See README.
 const FIREBASE_URL = 'https://wolf-app-b9ec9-default-rtdb.firebaseio.com';
+// Everyone joins this group automatically unless they've joined another or left it.
+const DEFAULT_GROUP = 'F7F9TC';
 
 // The regular group. Used to seed the directory if the shared list can't be loaded.
 const KNOWN_PLAYERS = [
@@ -1359,8 +1361,10 @@ function joinedGroup(code, name, created, opts = {}) {
   ui.justCreated = created;
   save();
   ui.flash = created ? `Group created. Share code ${code} with the others.` : `Joined ${name || 'the group'}.`;
+  if (opts.quiet) ui.flash = null;
   pullShared(); flushQueue();
   if (opts.fromLink) { linkInto(opts.key); return; }
+  if (opts.quiet) { refreshLiveList(true); softRender(['home', 'players', 'sync', 'courses', 'stats']); return; }
   refreshLiveList(true);
   go('sync');
 }
@@ -1999,6 +2003,7 @@ const actions = {
     if (!confirm('Leave this group? You can rejoin any time with the code.')) return;
     if (state.round && state.round.live) stopLive(state.round);
     state.sync.group = ''; state.sync.name = ''; state.sync.pending = []; state.sync.lastError = '';
+    state.sync.optedOut = true; // don't put them straight back in the default group
     state.shared = { results: [], pulledAt: null }; ui.liveList = [];
     state.courses.forEach((c) => { delete c.shared; });
     save(); go('sync');
@@ -2154,6 +2159,8 @@ document.addEventListener('change', (e) => onField(e.target, true));
 /* ---------------- boot ---------------- */
 seedKnownPlayers();
 route();
+// First open (or never joined): join the group's default code quietly.
+if (fbReady() && DEFAULT_GROUP && !state.sync.group && !state.sync.optedOut && !/^#join\//.test(location.hash)) joinGroup(DEFAULT_GROUP, { quiet: true });
 pullShared();
 flushQueue();
 openLive(state.round);

@@ -53,6 +53,7 @@ At the end, every player settles the points difference with every other player a
 No accounts or tokens. Group data is kept in a free Firebase Realtime Database.
 
 - **Organizer:** open **Group → Start a group**. The app makes a 6-letter code (e.g. `XA73EB`) and uploads that phone's player list as the group's directory. Tap **Invite** to text the code and a join link.
+- **Default group:** the app joins group `F7F9TC` automatically the first time it opens (set by `DEFAULT_GROUP` in `app.js`), so nobody needs a code. Invite links to another group, or leaving the group, override it.
 - **Everyone else:** open the link, or go to **Group → Join a group** and type the code. A link copied or shared while a round is in progress joins the group *and* that round in one tap; a plain group link also drops you into the round if exactly one is in progress.
 - **Live rounds:** a round started by anyone in the group is shared automatically. Others see it under **Live rounds** on the home screen and tap **Join**. Any phone can enter calls and scores. Each score is saved to its own cell, so two people entering scores at once don't overwrite each other. Changes appear on the other phones within a second or two. Edits made without signal send when it returns.
 - **Courses:** saving a course (found by GPS/name or entered by hand) shares it with the whole group; courses saved before joining upload automatically. Delete from the Courses list or the course screen removes it for everyone.
