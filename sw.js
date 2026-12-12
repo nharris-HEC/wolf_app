@@ -1,6 +1,6 @@
 // Offline support: network-first so updates show up right away,
 // falling back to the cached copy when there's no signal on the course.
-const CACHE = 'wolf-v7';
+const CACHE = 'wolf-v8';
 const ASSETS = ['./', './index.html', './styles.css', './app.js', './manifest.webmanifest', './img/wolf.png', './img/icon-192.png', './img/favicon-64.png',
   './fonts/barlow-condensed-600.woff2', './fonts/barlow-condensed-700.woff2', './fonts/barlow-condensed-800.woff2', './fonts/inter-var.woff2'];
 

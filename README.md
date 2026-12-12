@@ -17,7 +17,7 @@ Data is stored in the browser's localStorage **on the scorekeeper's phone**. It 
 ## Host it on GitHub Pages (free)
 1. Create a new **public** repo on GitHub, e.g. `wolf`.
 2. Upload these files to the root of the repo (drag and drop them on the GitHub web page works):
-   `index.html`, `app.js`, `styles.css`, `sw.js`, `manifest.webmanifest`, `group.json` (once created), `.nojekyll`, and the `img/` and `fonts/` folders
+   `index.html`, `app.js`, `styles.css`, `sw.js`, `manifest.webmanifest`, `.nojekyll`, and the `img/` and `fonts/` folders
 3. In the repo, go to **Settings → Pages → Build and deployment**, set Source to **Deploy from a branch**, Branch to **main** and folder **/ (root)**, then click **Save**.
 4. After a minute the app is live at `https://<your-username>.github.io/wolf/`.
 
@@ -44,29 +44,37 @@ Open the URL on your phone. On iPhone, tap **Share → Add to Home Screen** in S
 
 At the end, every player settles the points difference with every other player at the $/point rate. All of these values can be changed per round under **Game settings**.
 
-## Shared data, group password and live rounds
-The app is public; the group's data is not. Players, handicaps, results and rounds in progress live in the **private** repo `nharris-HEC/wolf_data`:
+## Groups and live rounds
+No accounts or tokens. Group data is kept in a free Firebase Realtime Database.
 
-| File | One row per |
-|---|---|
-| `data/players.csv` | player: the shared directory and current handicap index |
-| `data/rounds.csv` | round: date, course, tees, players, $/point |
-| `data/results.csv` | player per round: gross, net, points, $ won or lost, wolf record |
-| `data/holes.csv` | player per hole: gross, strokes, net, role, wolf's call, points |
-| `live/<date>_<id>.json` | round in progress, shared between phones |
+- **Organizer:** open **Group → Start a group**. The app makes a 6-letter code (e.g. `XA73EB`) and uploads that phone's player list as the group's directory. Tap **Invite** to text the code and a join link.
+- **Everyone else:** open the link, or go to **Group → Join a group** and type the code.
+- **Live rounds:** a round started by anyone in the group is shared automatically. Others see it under **Live rounds** on the home screen and tap **Join**. Any phone can enter calls and scores. Each score is saved to its own cell, so two people entering scores at once don't overwrite each other. Changes appear on the other phones within a second or two. Edits made without signal send when it returns.
+- **Finishing:** finishing on any phone saves the round to the group log, updates the players' handicaps and closes the round on the other phones.
 
-**Group password.** `group.json` in this repo holds a GitHub token for `wolf_data`, encrypted with the group password (PBKDF2-SHA256, 600,000 iterations, AES-GCM). Each phone enters the password once (**Group** screen) and keeps the decrypted token on the phone only. Use a passphrase of three or four random words; capitals and extra spaces don't matter.
+**Privacy:** anyone who has a group's code can read and change that group's data. Codes can't be listed or browsed, but there is no password beyond the code.
 
-**Organizer setup (once, and again when the token expires or the password changes):**
-1. GitHub → Settings → Developer settings → Fine-grained tokens → **Generate new token**. Repository access: *Only select repositories → wolf_data*. Permissions: **Contents → Read and write**.
-2. In the app: **Group → Organizer: set up or change the password**. Paste the token, choose the password, tap **Create group key**.
-3. Tap **Save on GitHub** and commit `group.json` to `main`. Other phones can unlock a minute later.
+Stored under `groups/<CODE>/`: `meta` (name), `players/<id>` (name, handicap index), `results/<roundId>` (final scores, points and $ per player, hole by hole), `live/<date>_<roundId>` (rounds in progress).
 
-To lock someone out, revoke the token on GitHub and repeat these steps with a new password.
+### One-time database setup (app owner)
+1. Go to <https://console.firebase.google.com>, **Create a project** (any name; Analytics off). The free Spark plan is enough.
+2. **Build → Realtime Database → Create database**, pick a US location, start in **locked mode**.
+3. On the **Rules** tab, replace the rules with this and **Publish**:
+   ```json
+   {
+     "rules": {
+       "groups": {
+         "$code": {
+           ".read": "$code.matches(/^[A-HJKMNP-Z2-9]{6}$/)",
+           ".write": "$code.matches(/^[A-HJKMNP-Z2-9]{6}$/)"
+         }
+       }
+     }
+   }
+   ```
+4. Copy the database URL shown on the **Data** tab (like `https://<project>-default-rtdb.firebaseio.com`) into `FIREBASE_URL` near the top of `app.js`, and push.
 
-**Live rounds.** A round started on an unlocked phone is shared automatically. Other unlocked phones see it under **Live rounds** on the home screen and tap **Join**. Any phone can enter calls and scores; edits merge cell by cell, so two people entering different scores at once both land. Phones check for changes every 8 seconds while the app is open, and edits made without signal send when it returns. Finishing the round on any phone saves it to the log once and closes it on the others.
-
-**Saving.** Finished rounds and handicap changes go to the **Save Wolf data** GitHub Action in `wolf_data` (`repository_dispatch`), which updates the CSVs and commits them. Saving the same round again replaces its rows.
+The URL isn't a secret; the rules decide what's allowed. The free plan allows 1 GB stored, 10 GB downloaded a month and 100 phones connected at once, which is far more than a golf group uses.
 
 ## Credits
 - Wolf illustration: supplied by the group; recolored for the app.
